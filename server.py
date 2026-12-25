@@ -16,6 +16,9 @@ from feeds import fetch_day, build_event, parse_iso, norm, event_sort, CATEGORIE
 HERE=Path(__file__).resolve().parent
 STATIC=HERE/"static"
 DEFAULT_APPS=["Sling","DIRECTV","ESPN","Peacock","Netflix","HBO Max","FloBikes"]
+# This household watches FOX through DIRECTV. Channel selections, including
+# explicitly clearing a provider, always take precedence over the default.
+HOUSEHOLD_CHANNEL_DEFAULTS={"FOX":["DIRECTV"]}
 CHANNELS=["ESPN","ESPN2","ESPN+","ESPNU","ABC","FOX","FS1","FS2","CBS","CBS Sports Network","NBC","NBCSN","BTN","Big Ten Network","B1G+","TNT","TBS","truTV","NHL Network","NFL Network","Netflix","Peacock","Golf Channel","Tennis Channel","FloBikes","Max","HBO Max","USA Network","Regional sports network"]
 MAX_REQUEST=100_000
 SESSION_COOKIE="__Host-keithspn"
@@ -95,7 +98,7 @@ def validate_channels(body):
         if not isinstance(name,str) or not name.strip() or len(name)>100 or not isinstance(apps,list) or len(apps)>30:
             raise ValueError("Invalid channel mapping")
         if any(not isinstance(a,str) or not a.strip() or len(a)>80 for a in apps):raise ValueError("Invalid service")
-        if apps:result[name.strip()]=list(dict.fromkeys(a.strip() for a in apps))
+        result[name.strip()]=list(dict.fromkeys(a.strip() for a in apps))
     return result
 
 def demo_schedule(day,zone):
@@ -122,6 +125,8 @@ class Companion:
         self.listing_token=os.environ.get("SPORTS_DECK_LISTINGS_TOKEN","").strip() or None
     def state(self):
         result=self.store.state()
+        configured={norm(n) for n in result["channelAccess"]}
+        result["channelDefaults"]={n:apps for n,apps in HOUSEHOLD_CHANNEL_DEFAULTS.items() if norm(n) not in configured}
         result.update({"tournaments":[{"tour":t,"name":n,"start":a,"end":b} for t,n,a,b,url in TOURNAMENTS],"timezone":self.zone.key,"postalCode":self.postal,"services":DEFAULT_APPS,
                        "channelSuggestions":CHANNELS,"demo":self.demo,
                        "publishedNFL":[] if self.demo else published_nfl(self.zone)})

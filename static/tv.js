@@ -87,7 +87,7 @@ const TV=(()=>{
     for(const line of instructions)list.append(elem("li",line));
     body.append(list);
   }
-  function edit(entry,isNew=false,otherOptions=null){
+  function edit(entry,isNew=false){
     const body=modal(isNew?"Add streaming app":entry.name+" setup");
     const name=elem("input"),shortcut=elem("input");
     for(const field of [name,shortcut]){field.type="text";field.maxLength=80;field.autocomplete="off";field.spellcheck=false;}
@@ -147,7 +147,6 @@ const TV=(()=>{
     });
     updateLabel();verify.addEventListener("change",updateLabel);
     body.append(buttons,testMessage,line,error,submit);
-    if(otherOptions)body.append(button("Other TV options","clear-link",otherOptions));
     if(entry.id.startsWith("extra-")&&!isNew)body.append(button("Remove button","clear-link",()=>{
       if(!confirm("Remove this button from KeithSPN? Your shortcut will stay in Shortcuts."))return;
       if(save(entries.filter(x=>x.id!==entry.id)))root("tv-dialog").close();
@@ -176,49 +175,76 @@ const TV=(()=>{
     root("tv-feedback").textContent="";
     if(configured)document.dispatchEvent(new Event("tv-settings"));
   }
-  function options(event,confirmed){
+  function serviceKey(name){
+    const id=key(name);
+    if(["directtv","directvstream","directtvstream"].includes(id))return "directv";
+    if(id==="slingtv")return "sling";
+    return id;
+  }
+  // Some manual entries have only a streaming service as the broadcast label.
+  // Ordinary channels (FOX, ESPN, NBC, etc.) need a household provider mapping.
+  const streaming=new Map([["netflix","Netflix"],["peacock","Peacock"],["flobikes","FloBikes"],
+    ["hbomax","HBO Max"],["primevideo","Prime Video"],["directv","DIRECTV"],["sling","Sling"]]);
+  function providersFor(event,confirmed){
+    // A shortcut only tells us how to open an app. The event listing and
+    // channel settings determine which apps belong on this particular card.
+    const choices=new Map();
+    function add(name,fromChannel){
+      const id=serviceKey(name);
+      if(!id||choices.has(id))return;
+      const app=entries.find(e=>!e.control&&serviceKey(e.name)===id);
+      choices.set(id,{name:app?.name||name,app,fromChannel});
+    }
+    for(const name of confirmed)add(name,true);
+    const networks=(event.broadcasts||[]).flatMap(n=>String(n).split(/[/,;|]/)).map(serviceKey).filter(Boolean);
+    const mappedStream=choices.size&&networks.length===1&&streaming.has(networks[0])?networks[0]:null;
+    for(const name of event.listedServices||[])if(serviceKey(name)!==mappedStream)add(name,false);
+    for(const id of networks)if(streaming.has(id)&&id!==mappedStream)add(streaming.get(id),false);
+    return [...choices.values()];
+  }
+  function setupProvider(choice){
+    if(choice.app){edit(choice.app);return;}
+    // A provider without a saved button needs an explicit local shortcut
+    // name. Never turn text from a schedule feed into a launch URL.
+    edit({id:"extra-"+crypto.randomUUID(),name:choice.name,shortcut:"",tested:false},true);
+  }
+  function options(event,choices){
     const body=modal("Watch on Apple TV");
     body.append(elem("strong",event.title,"tv-event"),elem("p",event.broadcasts.join(" · ")||"Channel not listed","muted"));
     const feedback=elem("p","","tv-message");feedback.setAttribute("role","status");
-    const apps=entries.filter(x=>!x.control),verified=apps.filter(x=>x.tested);
-    const match=x=>confirmed.some(n=>key(n)===key(x.name));
-    const listed=x=>(event.listedServices||[]).some(n=>key(n)===key(x.name));
-    const priority=x=>2*Number(match(x))+Number(listed(x));
-    if(verified.length){
-      body.append(elem("p","Launch an app, then select the game on the TV.","tv-hint"));
-      for(const e of verified.sort((a,b)=>priority(b)-priority(a))){
-        const a=launch("Open "+e.name,"tv-link secondary",e,feedback);
-        a.append(elem("small",match(e)?"Confirmed channel":"Check access",""));
-        body.append(a);
+    if(!choices.length){
+      body.append(elem("p",event.broadcasts.length?
+        "No provider is saved for this channel. Select the service that carries it in Channels.":
+        "This event has no channel or streaming service listed yet.","tv-hint"));
+    }else{
+      body.append(elem("p","Open a listed app, then choose the game on your TV.","tv-hint"));
+      for(const choice of choices){
+        if(choice.app?.tested){
+          const a=launch("Open "+choice.name,"tv-link secondary",choice.app,feedback);
+          a.append(elem("small",choice.fromChannel?"Your channels":"Listed service",""));
+          body.append(a);
+        }else{
+          body.append(button("Set up "+choice.name,"tv-link secondary",()=>setupProvider(choice)));
+        }
       }
-    }else body.append(elem("p","Set up a streaming shortcut on this iPhone first.","tv-hint"));
-    body.append(feedback);
-    const pending=apps.filter(x=>!x.tested).sort((a,b)=>priority(b)-priority(a));
-    if(pending.length){
-      const list=elem("details","","tv-fallback");list.open=!verified.length||pending.some(priority);
-      list.append(elem("summary","Set up an app"));
-      for(const e of pending)list.append(button("Set up "+e.name,"tv-link secondary",()=>edit(e)));
-      body.append(list);
     }
-    body.append(button("Open Remote","clear-link",()=>{root("tv-dialog").close();root("go-remote").click();}));
+    body.append(feedback);
+    if(event.broadcasts.length)body.append(button(choices.length?"Edit channels":"Choose provider in Channels","clear-link",()=>{
+      root("tv-dialog").close();
+      document.querySelector('[data-view="channels"]').click();
+    }));
   }
   function watch(event,confirmed){
-    const matches=entries.filter(e=>!e.control&&e.tested&&confirmed.some(n=>key(n)===key(e.name)));
-    // A Netflix listing already identifies the app. Keep subscription filters
-    // independent, and only launch a locally verified shortcut on a user tap.
-    const services=event.listedServices||[];
-    const directNetflix=services.length===1?key(services[0])==="netflix":
-      !services.length&&event.broadcasts?.length===1&&key(event.broadcasts[0])==="netflix";
-    if(!matches.length&&directNetflix&&confirmed.every(n=>key(n)==="netflix")){
-      const netflix=entries.find(e=>e.id==="netflix");
-      if(!netflix.tested)return button("Set up Netflix","watch secondary",()=>edit(netflix,false,()=>options(event,confirmed)));
-      matches.push(netflix);
+    const choices=providersFor(event,confirmed);
+    if(choices.length===1){
+      const choice=choices[0];
+      if(!choice.app?.tested){
+        return button("Set up "+choice.name,"watch secondary",()=>setupProvider(choice));
+      }
+      const a=launch("Open "+choice.name,"watch primary",choice.app);
+      a.setAttribute("aria-label","Open "+choice.name+" on Apple TV for "+event.title);return a;
     }
-    if(matches.length===1){
-      const a=launch("Open "+matches[0].name,"watch primary",matches[0]);
-      a.setAttribute("aria-label","Open "+matches[0].name+" on Apple TV for "+event.title);return a;
-    }
-    return button("TV options","watch secondary",()=>options(event,confirmed));
+    return button("TV options","watch secondary",()=>options(event,choices));
   }
   function init(){
     read();render();configured=true;
@@ -227,7 +253,7 @@ const TV=(()=>{
       const body=modal("Apple TV setup");
       body.append(elem("p","Choose an app to set up on your iPhone. Each button runs a shortcut you create in Apple Shortcuts.","tv-hint"));
       for(const e of entries.filter(x=>!x.control))body.append(button(e.name+" · "+e.shortcut,"secondary tv-link",()=>edit(e)));
-      body.append(elem("p","Netflix listings use your verified Netflix shortcut. For regular TV channels, choose a provider in Channels. Shortcuts are saved in this copy of KeithSPN.","muted"));
+      body.append(elem("p","Game cards show the services listed for the event and the providers you select in Channels. Your verified shortcuts stay on this device.","muted"));
     };
     root("setup-tv").addEventListener("click",help);root("help-tv").addEventListener("click",help);
   }

@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from feeds import ZONE, fetch_day, published_nfl, parse_iso
-from server import Companion, validate_event
+from server import Companion, validate_event, validate_channels
 
 DAY = date(2026, 12, 25)
 
@@ -30,6 +30,19 @@ def scoreboard(stamp="2026-12-25T18:00Z", event_id="401873141"):
     }]})
 
 class NFLTests(unittest.TestCase):
+    def test_fox_default_only_applies_until_a_provider_is_chosen_or_cleared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=str(Path(tmp)/"test.sqlite")
+            app=Companion(path,"test")
+            app.store.channels({"NBC":["Peacock"]})
+            self.assertEqual(app.state()["channelDefaults"],{"FOX":["DIRECTV"]})
+            for services in (["Sling"],["Sling","DIRECTV"],[]):
+                channels={"Fox":services,"NBC":["Peacock"]}
+                app.store.channels(validate_channels(channels))
+                state=Companion(path,"test").state()
+                self.assertEqual(state["channelDefaults"],{})
+                self.assertEqual(state["channelAccess"],channels)
+
     def test_outage_keeps_christmas_games_on_local_day_only(self):
         with patch("feeds.download",side_effect=OSError):
             result=fetch_day(DAY, sport="nfl")

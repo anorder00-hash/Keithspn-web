@@ -6,14 +6,17 @@ const test = require("node:test");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../static/tv.js"), "utf8");
 
-function watchWith(settings) {
-  // Only the generated button or link is under test. Never execute a shortcut.
+function watchWith(settings, roots={}) {
+  // Collect only the menu elements and navigation targets. Never run a shortcut.
   const node = tag => ({
-    tag, classList:{toggle(){}}, append(){}, addEventListener(){},
-    replaceChildren(){}, setAttribute(name,value){this[name]=value;},
+    tag, children:[], classList:{toggle(){}},
+    append(...children){this.children.push(...children);},
+    addEventListener(type,fn){this[type]=fn;},
+    replaceChildren(){this.children=[];}, showModal(){this.open=true;},
+    setAttribute(name,value){this[name]=value;},
   });
   const context = {
-    document:{createElement:node, getElementById:node},
+    document:{createElement:node, getElementById:id=>roots[id]??=node(id)},
     localStorage:{getItem:()=>JSON.stringify(settings)},
   };
   return vm.runInNewContext(source+"\nTV.init(); TV.watch;", context);
@@ -21,6 +24,30 @@ function watchWith(settings) {
 const game = {title:"Packers at Bears", broadcasts:["Netflix"], listedServices:["Netflix"]};
 const netflix = {id:"netflix", name:"Netflix", shortcut:"Our TV & Netflix #1", tested:true};
 const sling = {id:"sling", name:"Sling", shortcut:"Dad TV - Sling", tested:true};
+const directv = {id:"directv",name:"DIRECTV",shortcut:"Dad TV - DIRECTV",tested:true};
+const rams = {title:"Rams at Seahawks",broadcasts:["Fox"],listedServices:[]};
+
+test("two enabled shortcuts still give each NFL game only its own service", () => {
+  const watch=watchWith([netflix,directv]);
+  const link=watch(rams,["DIRECTV"]);
+  assert.equal(link.textContent,"Open DIRECTV");
+  assert.equal(link.href,"shortcuts://run-shortcut?name=Dad%20TV%20-%20DIRECTV");
+  assert.equal(watch(game,[]).textContent,"Open Netflix");
+  assert.equal(watchWith([netflix])(rams,["DIRECTV"]).textContent,"Set up DIRECTV");
+});
+test("filter both launch and setup buttons, including when no provider is known", () => {
+  const roots={},watch=watchWith([netflix,directv],roots);
+  function options(event,channels){
+    const button=watch(event,channels);
+    assert.equal(button.textContent,"TV options");
+    button.click();
+    return roots["tv-body"].children.filter(e=>e.className?.includes("tv-link")).map(e=>e.textContent);
+  }
+  assert.deepEqual(options(rams,["DIRECTV","Sling","Direct TV"]),["Open DIRECTV","Set up Sling"]);
+  assert.deepEqual(options(rams,[]),[]);
+  assert.deepEqual(options({...rams,listedServices:["Peacock"]},["DIRECTV"]),["Open DIRECTV","Set up Peacock"]);
+  assert.deepEqual(options({...rams,broadcasts:[]},[]),[]);
+});
 
 test("Netflix works without a channel mapping and uses only the saved local name", () => {
   const watch = watchWith([netflix]);

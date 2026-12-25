@@ -30,9 +30,12 @@ function localTime(event){
 function dayText(d){return new Intl.DateTimeFormat("en-US",{timeZone:"UTC",weekday:"short",month:"short",day:"numeric",year:"numeric"}).format(new Date(d+"T12:00:00Z"));}
 function plusDay(d,delta){const x=new Date(d+"T12:00:00Z");x.setUTCDate(x.getUTCDate()+delta);return x.toISOString().slice(0,10);}
 function timeSort(a,b){return a.day.localeCompare(b.day)||(a.startUTC||"z").localeCompare(b.startUTC||"z")||a.title.localeCompare(b.title);}
+function playbackChannels(){
+  return {...state?.channelDefaults,...state?.channelAccess};
+}
 function confirmedApps(e){
   const networks=new Set(e.broadcasts.flatMap(networkParts).map(networkKey));
-  return [...new Set(Object.entries(state?.channelAccess||{}).filter(([n])=>networks.has(networkKey(n))).flatMap(([,v])=>v))];
+  return [...new Set(Object.entries(playbackChannels()).filter(([n])=>networks.has(networkKey(n))).flatMap(([,v])=>v))];
 }
 function isSaved(id){return (state?.saved||[]).some(e=>e.id===id);}
 function setNotice(message="",ok=false){$("notice").textContent=message;setHidden($("notice"),!message);$("notice").classList.toggle("ok",ok);}
@@ -185,7 +188,7 @@ function navigate(next){
   for(const id of ["finder","refresh","manual"])setHidden($(id),next==="channels"||next==="remote");
   $("page-title").textContent={guide:"Sports guide",saved:"My schedule",channels:"Channels",remote:"TV remote"}[next];
   if(next==="remote")return;
-  if(next==="channels"){channelDraft=structuredClone(state.channelAccess||{});renderChannels();return;}
+  if(next==="channels"){channelDraft=structuredClone(playbackChannels());renderChannels();return;}
   filters=next==="saved"?saved:guide;
   controls();
   if(next==="guide"&&(!covers(guide)||listing.stopped)){fetchGuide();return;}
@@ -372,7 +375,7 @@ function eventCard(e){
   info.append(broadcasts);
   if(e.timeKind==="tournamentDate")info.append(label("Venue calendar date. Exact start times and TV coverage may follow.","unverified"));
   const available=confirmedApps(e);
-  if(available.length)info.append(label("Your confirmed services: "+available.join(" · "),"available"));
+  if(available.length)info.append(label("Your services: "+available.join(" · "),"available"));
   else if(e.listedServices.length)info.append(label("Listed app: "+e.listedServices.join(" · ")+" — check subscription","unverified"));
   else if(e.timeKind!=="tournamentDate")info.append(label("Access not yet confirmed","unverified"));
   if(!e.startUTC&&e.timeKind==="raceDate")info.append(label(e.listedServices.length?"U.S. service listed. Broadcast time pending.":"Race calendar date. U.S. coverage and time pending.","unverified"));
