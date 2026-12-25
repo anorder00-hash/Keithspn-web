@@ -50,7 +50,7 @@ const TV=(()=>{
     try{
       localStorage.setItem(slot,JSON.stringify(newEntries.map(({id,name,shortcut,tested})=>({id,name,shortcut,tested}))));
     }catch{return false;}
-    read();render();return true;
+    editing=false;read();render();return true;
   }
   function modal(title){
     const body=root("tv-body"),dialog=root("tv-dialog");
@@ -67,7 +67,7 @@ const TV=(()=>{
     const a=elem("a",text,cls);a.href=shortcutURL(record.shortcut);
     a.addEventListener("click",event=>{
       if(record.id==="sleep"&&!window.confirm("Put the Apple TV to sleep?")){event.preventDefault();return;}
-      const message="If Shortcuts didn’t open, run “"+record.shortcut+"” in the Shortcuts app on your iPhone.";
+      const message="If asked, tap Open. If nothing happens, try “"+record.shortcut+"” in Shortcuts, then check the name in Remote → Edit buttons.";
       if(report)report.textContent=message;
       else if(!root("tv-dialog").open&&root("remote").classList.contains("hidden")){
         const status=root("notice");
@@ -87,7 +87,7 @@ const TV=(()=>{
     for(const line of instructions)list.append(elem("li",line));
     body.append(list);
   }
-  function edit(entry,isNew=false){
+  function edit(entry,isNew=false,otherOptions=null){
     const body=modal(isNew?"Add streaming app":entry.name+" setup");
     const name=elem("input"),shortcut=elem("input");
     for(const field of [name,shortcut]){field.type="text";field.maxLength=80;field.autocomplete="off";field.spellcheck=false;}
@@ -97,7 +97,13 @@ const TV=(()=>{
       const l=elem("label",title,"tv-input");l.append(input);body.append(l);
     }
     if(isNew)field("Streaming app",name);
-    if(!isNew)steps(body,entry);
+    if(!isNew){
+      body.append(elem("p","Already made the shortcut? Enter its exact name from Apple Shortcuts on this iPhone, then tap Test shortcut.","tv-hint"));
+      const instructions=elem("details","","tv-fallback");
+      instructions.append(elem("summary","How to create the shortcut"));
+      steps(instructions,entry);
+      body.append(instructions);
+    }
     else body.append(elem("p","Create an Open App on Apple TV shortcut for this streaming service on your iPhone.","muted"));
     field("Exact shortcut name",shortcut);
     const testMessage=elem("p","","tv-message");testMessage.setAttribute("role","status");
@@ -110,8 +116,12 @@ const TV=(()=>{
     const buttons=elem("div","","tv-pair");buttons.append(copy,test);
     const verify=elem("input");verify.type="checkbox";verify.checked=entry.tested;
     const line=elem("label","","tv-verify");line.append(verify,elem("span","I verified this works on my Apple TV."));
+    function updateLabel(){
+      submit.textContent=verify.checked?"Save & enable":entry.tested?"Disable button":"Save name only";
+      error.textContent="";
+    }
     function changed(){
-      verify.checked=false;copy.textContent="Copy name";testMessage.textContent="";
+      verify.checked=false;copy.textContent="Copy name";testMessage.textContent="";updateLabel();
       const url=shortcutURL(shortcut.value);
       if(url)test.href=url;else test.removeAttribute("href");
     }
@@ -121,17 +131,23 @@ const TV=(()=>{
     test.addEventListener("click",event=>{
       if(!validName(shortcut.value)){event.preventDefault();testMessage.textContent="Enter a shortcut name first.";return;}
       if(entry.id==="sleep"&&!confirm("Put the Apple TV to sleep?")){event.preventDefault();return;}
-      testMessage.textContent="Check the TV. If nothing opens, try the shortcut in Shortcuts or open this page in Safari.";
+      testMessage.textContent="If the test worked, check the box below and tap Save & enable. If nothing opened, check the shortcut name and run it in Shortcuts.";
     });
     const error=elem("p","","error-text");error.setAttribute("role","alert");
-    const submit=button("Save button","primary full",()=>{
+    const submit=button("","primary full",()=>{
       const next={...entry,shortcut:shortcut.value.trim(),name:name.value.trim(),tested:verify.checked};
       if(!validName(next.name)||!key(next.name)||!validName(next.shortcut)){error.textContent="Enter the app and shortcut names, up to 80 characters each.";return;}
       if(entries.some(x=>x.id!==next.id&&key(x.name)===key(next.name))){error.textContent="That button already exists. Edit it in Remote.";return;}
       if(!save(isNew?[...entries,next]:entries.map(e=>e.id===next.id?next:e))){error.textContent="Allow website storage to save shortcuts on this phone.";return;}
       root("tv-dialog").close();
+      const status=root("notice");
+      status.textContent=next.tested?next.name+" is enabled on this device.":
+        next.name+" is not enabled. Test the shortcut, check the verification box and tap Save & enable.";
+      status.classList.toggle("ok",next.tested);status.classList.remove("hidden");
     });
+    updateLabel();verify.addEventListener("change",updateLabel);
     body.append(buttons,testMessage,line,error,submit);
+    if(otherOptions)body.append(button("Other TV options","clear-link",otherOptions));
     if(entry.id.startsWith("extra-")&&!isNew)body.append(button("Remove button","clear-link",()=>{
       if(!confirm("Remove this button from KeithSPN? Your shortcut will stay in Shortcuts."))return;
       if(save(entries.filter(x=>x.id!==entry.id)))root("tv-dialog").close();
@@ -188,6 +204,16 @@ const TV=(()=>{
   }
   function watch(event,confirmed){
     const matches=entries.filter(e=>!e.control&&e.tested&&confirmed.some(n=>key(n)===key(e.name)));
+    // A Netflix listing already identifies the app. Keep subscription filters
+    // independent, and only launch a locally verified shortcut on a user tap.
+    const services=event.listedServices||[];
+    const directNetflix=services.length===1?key(services[0])==="netflix":
+      !services.length&&event.broadcasts?.length===1&&key(event.broadcasts[0])==="netflix";
+    if(!matches.length&&directNetflix&&confirmed.every(n=>key(n)==="netflix")){
+      const netflix=entries.find(e=>e.id==="netflix");
+      if(!netflix.tested)return button("Set up Netflix","watch secondary",()=>edit(netflix,false,()=>options(event,confirmed)));
+      matches.push(netflix);
+    }
     if(matches.length===1){
       const a=launch("Open "+matches[0].name,"watch primary",matches[0]);
       a.setAttribute("aria-label","Open "+matches[0].name+" on Apple TV for "+event.title);return a;
@@ -201,7 +227,7 @@ const TV=(()=>{
       const body=modal("Apple TV setup");
       body.append(elem("p","Choose an app to set up on your iPhone. Each button runs a shortcut you create in Apple Shortcuts.","tv-hint"));
       for(const e of entries.filter(x=>!x.control))body.append(button(e.name+" · "+e.shortcut,"secondary tv-link",()=>edit(e)));
-      body.append(elem("p","Use Channels to tell KeithSPN which services carry each channel. Shortcut settings stay on this device.","muted"));
+      body.append(elem("p","Netflix listings use your verified Netflix shortcut. For regular TV channels, choose a provider in Channels. Shortcuts are saved in this copy of KeithSPN.","muted"));
     };
     root("setup-tv").addEventListener("click",help);root("help-tv").addEventListener("click",help);
   }
