@@ -1,0 +1,31 @@
+# Render Blueprint for one KeithSPN household. Upload this at the repo root.
+# Enter the private key when Render prompts for SPORTS_DECK_TOKEN.
+services:
+  - type: web
+    name: keithspn
+    runtime: docker
+    region: oregon
+    plan: "0.5c-512mb"
+    numInstances: 1
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    disk:
+      name: keithspn-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: SPORTS_DECK_TOKEN
+        sync: false
+      - key: SPORTS_DECK_DB
+        value: /data/keithspn.sqlite3
+      - key: SPORTS_DECK_ZIP
+        value: "85207"
+      - key: SPORTS_DECK_TIMEZONE
+        value: America/Phoenix
+      - key: HOST
+        value: "0.0.0.0"
+      - key: PORT
+        value: "10000"
+      - key: SPORTS_DECK_DEMO
+        value: "0"

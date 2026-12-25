@@ -1,0 +1,299 @@
+"""KeithSPN companion, a small single-household HTTPS-behind-proxy service.
+
+Deploy with a persistent SQLite volume and TLS at the hosting provider. The Python
+server listens on plain HTTP inside the private container only.
+"""
+from __future__ import annotations
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from datetime import date, datetime, time, timezone, timedelta
+from zoneinfo import ZoneInfo
+from http.cookies import SimpleCookie, CookieError
+import secrets, hashlib, hmac, json, sqlite3, threading, time as clock, os, argparse
+from feeds import fetch_day, build_event, parse_iso, norm, event_sort, CATEGORIES, SPORTS, sport_event, TOURNAMENTS, slam_name, tournament_day
+
+HERE=Path(__file__).resolve().parent
+STATIC=HERE/"static"
+DEFAULT_APPS=["Sling","DIRECTV","ESPN","Peacock","HBO Max","FloBikes"]
+CHANNELS=["ESPN","ESPN2","ESPN+","ESPNU","ABC","FOX","FS1","FS2","CBS","CBS Sports Network","NBC","NBCSN","BTN","Big Ten Network","B1G+","TNT","TBS","truTV","NHL Network","Peacock","Golf Channel","Tennis Channel","FloBikes","Max","HBO Max","USA Network","Regional sports network"]
+MAX_REQUEST=100_000
+SESSION_COOKIE="__Host-keithspn"
+REMEMBER_SECONDS=90*86400
+PUBLIC_FILES={
+    "index.html":"text/html; charset=utf-8", "style.css":"text/css; charset=utf-8",
+    "app.js":"application/javascript; charset=utf-8","tv.js":"application/javascript; charset=utf-8",
+    "sw.js":"application/javascript; charset=utf-8", "manifest.webmanifest":"application/manifest+json",
+    "icon.png":"image/png","icon-192.png":"image/png","icon-512.png":"image/png",
+    "apple-touch-icon.png":"image/png","wordmark.webp":"image/webp"
+}
+
+class Store:
+    def __init__(self,path):
+        self.path=path
+        with self.connect() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS saved (id TEXT PRIMARY KEY, body TEXT NOT NULL, saved_at TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, body TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS web_sessions (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+    def connect(self):
+        return sqlite3.connect(self.path,timeout=10)
+    def state(self):
+        with self.connect() as db:
+            saved=[sport_event(json.loads(row[0])) for row in db.execute("SELECT body FROM saved")]
+            setting=db.execute("SELECT body FROM preferences WHERE key='channels'").fetchone()
+        channels=json.loads(setting[0]) if setting else {}
+        return {"saved":sorted(saved,key=event_sort),"channelAccess":channels}
+    def save(self,event):
+        with self.connect() as db:
+            db.execute("INSERT INTO saved VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+                       (event["id"],json.dumps(event,ensure_ascii=False),datetime.now(timezone.utc).isoformat()))
+    def remove(self,event_id):
+        with self.connect() as db: db.execute("DELETE FROM saved WHERE id=?",(event_id,))
+    def channels(self,mapping):
+        with self.connect() as db:
+            db.execute("INSERT INTO preferences VALUES ('channels',?) ON CONFLICT(key) DO UPDATE SET body=excluded.body",
+                       (json.dumps(mapping,ensure_ascii=False),))
+    def refresh_existing(self,events):
+        with self.connect() as db:
+            for e in events:
+                db.execute("UPDATE saved SET body=? WHERE id=?",(json.dumps(e,ensure_ascii=False),e["id"]))
+
+def validate_event(e,zone):
+    if not isinstance(e,dict): raise ValueError("Expected an event object")
+    fields=("id","title","league","day","categories","broadcasts")
+    if any(k not in e for k in fields): raise ValueError("Missing event field")
+    def checked(k,max_len,default=""):
+        value=e.get(k,default)
+        if not isinstance(value,str) or len(value)>max_len: raise ValueError("Invalid "+k)
+        return value.strip()
+    def array(k):
+        value=e.get(k,[])
+        if not isinstance(value,list) or len(value)>30 or any(not isinstance(x,str) or len(x)>100 for x in value):
+            raise ValueError("Invalid "+k)
+        return value
+    title=checked("title",240); event_id=checked("id",240); league=checked("league",120)
+    if not title or not event_id: raise ValueError("Event name and ID are required")
+    day=date.fromisoformat(checked("day",10))
+    categories=array("categories")
+    if not categories or not set(categories)<=CATEGORIES: raise ValueError("Invalid category")
+    if "tennis" in categories and not slam_name(title.split(" · ")[0]):
+        raise ValueError("Select a Grand Slam")
+    raw=e.get("startUTC")
+    start=parse_iso(raw)
+    if raw and not start: raise ValueError("Invalid start timestamp")
+    if start and start.astimezone(zone).date()!=day: raise ValueError("Event day and local start time differ")
+    link=checked("sourceURL",1600)
+    if not link.startswith("https://"):link=""
+    return build_event(event_id,title,league,categories,day,start,array("broadcasts"),checked("sourceName",160,"Personal entry"),
+                       link,checked("status",80,"Saved"),bool(e.get("featured",False)),array("listedServices"),
+                       checked("timeKind",20,"start" if start else "unknown"))
+
+def validate_channels(body):
+    if not isinstance(body,dict) or len(body)>300:raise ValueError("Invalid channel mapping")
+    result={}
+    for name,apps in body.items():
+        if not isinstance(name,str) or not name.strip() or len(name)>100 or not isinstance(apps,list) or len(apps)>30:
+            raise ValueError("Invalid channel mapping")
+        if any(not isinstance(a,str) or not a.strip() or len(a)>80 for a in apps):raise ValueError("Invalid service")
+        if apps:result[name.strip()]=list(dict.fromkeys(a.strip() for a in apps))
+    return result
+
+def demo_schedule(day,zone):
+    # Synthetic records for end-to-end QA. Never used as live fallback.
+    def item(i,title,league,cat,hour,minute,networks,featured=False,apps=None):
+        dt=datetime.combine(day,time(hour,minute),zone) if hour is not None else None
+        return build_event("demo:"+day.isoformat()+":"+str(i),title,league,cat,day,dt,networks,
+                           "DEMO • not a real event","","Illustration",featured,apps,"start" if dt else "unknown")
+    return {"day":day.isoformat(),"timezone":zone.key,"fetchedAt":datetime.now(timezone.utc).isoformat(),
+            "demo":True,"sources":[{"name":"Synthetic demo","state":"ok","count":6}],
+            "events":[item(1,"International road race (demo)","Pro cycling",["cycling"],6,30,[],False),
+                      item(2,"Wisconsin vs. Example State (demo)","College football",["collegeFootball","wisconsin"],10,0,["ESPN"],True),
+                      item(3,"Wisconsin basketball exhibition (demo)","Men’s college basketball",["collegeBasketball","wisconsin"],15,0,["BTN"],True),
+                      item(4,"Montreal Canadiens vs. Example Club (demo)","NHL",["hockey"],17,0,["ESPN+"],True,["ESPN"]),
+                      item(5,"Lake State vs. Valley (demo)","Women’s college hockey",["collegeHockey"],None,0,[],False),
+                      item(6,"Desert Invitational (demo)","PGA Tour",["golf"],11,30,["Golf Channel"],False)]}
+
+class Companion:
+    def __init__(self,db_path,token,postal="85207",zone_id="America/Phoenix",demo=False):
+        self.store=Store(db_path);self.token=token;self.postal=postal
+        self.zone=ZoneInfo(zone_id);self.demo=demo;self.cache={};self.lock=threading.Lock()
+        self.listing_url=os.environ.get("SPORTS_DECK_LISTINGS_URL","").strip() or None
+        self.listing_token=os.environ.get("SPORTS_DECK_LISTINGS_TOKEN","").strip() or None
+    def state(self):
+        result=self.store.state()
+        result.update({"tournaments":[{"tour":t,"name":n,"start":a,"end":b} for t,n,a,b,url in TOURNAMENTS],"timezone":self.zone.key,"postalCode":self.postal,"services":DEFAULT_APPS,
+                       "channelSuggestions":CHANNELS,"demo":self.demo})
+        return result
+    def session_digest(self,session):
+        # A household key change invalidates old sessions. Only digests go to disk.
+        return hmac.new(self.token.encode(),session.encode(),hashlib.sha256).hexdigest()
+    def new_session(self,prior,remember):
+        value=secrets.token_urlsafe(32)
+        now=int(clock.time())
+        with self.store.connect() as db:
+            db.execute("DELETE FROM web_sessions WHERE expires <= ? OR digest = ?",(now,self.session_digest(prior)))
+            db.execute("INSERT INTO web_sessions VALUES(?,?)",(self.session_digest(value),now+(REMEMBER_SECONDS if remember else 86400)))
+        return value
+    def end_session(self,value):
+        if value:
+            with self.store.connect() as db:
+                db.execute("DELETE FROM web_sessions WHERE digest=?",(self.session_digest(value),))
+    def valid_session(self,value):
+        if len(value)!=43:return False
+        with self.store.connect() as db:
+            return db.execute("SELECT 1 FROM web_sessions WHERE digest=? AND expires>?",
+                              (self.session_digest(value),int(clock.time()))).fetchone() is not None
+    def calendar(self,day,sport):
+        rows=tournament_day(day,sport)
+        if self.demo:
+            for row in rows:
+                row.update(id="demo:"+row["id"],title=row["title"]+" (demo)",sourceName="Demo calendar",sourceURL="")
+        return rows
+    def schedule(self,day,force=False,sport="all"):
+        # Hold the lock while collecting to prevent duplicate upstream requests.
+        with self.lock:
+            if sport!="all" and sport not in SPORTS: raise ValueError("Unsupported sport")
+            key=(day.isoformat(),sport)
+            old=self.cache.get(key)
+            if old and clock.monotonic()-old[0] < (30 if force else 600):
+                return old[1]
+            if self.demo:
+                data=demo_schedule(day,self.zone)
+                for kind in ("tennis","golf"):
+                    data["events"].extend(self.calendar(day,kind))
+                data["sources"][0]["count"]=len(data["events"])
+                if sport!="all":
+                    data["events"]=[e for e in data["events"] if sport in e["categories"]]
+                    data["sources"][0]["count"]=len(data["events"])
+            else:
+                data=fetch_day(day,self.zone,self.postal,self.listing_url,self.listing_token,sport=sport)
+                data["demo"]=False
+            self.store.refresh_existing(data["events"])
+            # A refreshed whole day supersedes earlier category snapshots.
+            if sport=="all":
+                for k in list(self.cache):
+                    if k[0]==key[0]:self.cache.pop(k,None)
+            elif force:self.cache.pop((key[0],"all"),None)
+            self.cache[key]=(clock.monotonic(),data)
+            if len(self.cache)>40:
+                oldest=min(self.cache,key=lambda k:self.cache[k][0])
+                self.cache.pop(oldest,None)
+            return data
+
+def make_handler(app):
+    class Handler(BaseHTTPRequestHandler):
+        server_version="KeithSPN"
+        def log_message(self,format,*args):
+            # Log method/path only; no query, authorization header, request payload, or token.
+            print(f"{self.command} {urlsplit(self.path).path}",flush=True)
+        def send_payload(self,status,data,content_type="application/json; charset=utf-8",cookie=None):
+            raw=data if isinstance(data,bytes) else json.dumps(data,ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            if cookie is not None:
+                age=REMEMBER_SECONDS if cookie else 0
+                lifetime=f"Max-Age={age}; " if not cookie or self.headers.get("X-KeithSPN-Remember")=="yes" else ""
+                self.send_header("Set-Cookie",f"{SESSION_COOKIE}={cookie}; Path=/; {lifetime}HttpOnly; Secure; SameSite=Strict")
+            self.send_header("Content-Type",content_type)
+            self.send_header("Content-Length",str(len(raw)))
+            self.send_header("Cache-Control","no-store")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Referrer-Policy","no-referrer")
+            self.send_header("X-Frame-Options","DENY")
+            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+            self.end_headers()
+            if self.command!="HEAD": self.wfile.write(raw)
+        def session_value(self):
+            cookies=SimpleCookie()
+            try:cookies.load(self.headers.get("Cookie",""))
+            except CookieError:return ""
+            return cookies[SESSION_COOKIE].value if SESSION_COOKIE in cookies else ""
+        def web_request(self):
+            # No cross-origin CORS opt-in. Browser clients must set a custom header.
+            return (self.headers.get("X-KeithSPN")=="web" and
+                    self.headers.get("Sec-Fetch-Site","same-origin") in ("same-origin","none"))
+        def auth(self,allow_session=True):
+            header=self.headers.get("Authorization","")
+            if header:
+                if hmac.compare_digest(header.encode(),("Bearer "+app.token).encode()):return True
+            elif allow_session and self.web_request() and app.valid_session(self.session_value()):return True
+            self.send_payload(401,{"error":"Enter the household access key."})
+            return False
+        def read_json(self):
+            length=int(self.headers.get("Content-Length","0"))
+            if not 0<length<=MAX_REQUEST: raise ValueError("Invalid request size")
+            return json.loads(self.rfile.read(length))
+        def route(self):
+            url=urlsplit(self.path); path=url.path; params=parse_qs(url.query)
+            try:
+                filename="index.html" if path=="/" else path[1:]
+                if self.command=="GET" and filename in PUBLIC_FILES:
+                    return self.send_payload(200,(STATIC/filename).read_bytes(),PUBLIC_FILES[filename])
+                if self.command=="GET" and path=="/health":
+                    return self.send_payload(200,{"status":"ok"})
+                if not path.startswith("/api/"):
+                    return self.send_payload(404,{"error":"Not found"})
+                if path=="/api/session" and self.command in ("POST","DELETE"):
+                    if not self.web_request():
+                        return self.send_payload(403,{"error":"Use the KeithSPN website."})
+                    if self.command=="DELETE":
+                        app.end_session(self.session_value())
+                        return self.send_payload(200,{"ok":True},cookie="")
+                    if not self.auth(allow_session=False):return
+                    value=app.new_session(self.session_value(),self.headers.get("X-KeithSPN-Remember")=="yes")
+                    return self.send_payload(200,{"ok":True},cookie=value)
+                if not self.auth():return
+                if self.command=="GET" and path=="/api/state":
+                    return self.send_payload(200,app.state())
+                if self.command=="GET" and path=="/api/calendar":
+                    # Small, local calendar so tournament days can be saved even
+                    # when the match or coverage providers are still responding.
+                    first=date.fromisoformat(params.get("from",[""])[0])
+                    last=date.fromisoformat(params.get("to",[""])[0])
+                    sport=params.get("sport",[""])[0]
+                    if sport not in ("tennis","golf") or not 0<=(last-first).days<31:raise ValueError("Invalid calendar search")
+                    rows=[event for i in range((last-first).days+1)
+                          for event in app.calendar(first+timedelta(days=i),sport)]
+                    return self.send_payload(200,{"events":rows})
+                if self.command=="GET" and path=="/api/schedule":
+                    day=date.fromisoformat(params.get("day",[datetime.now(app.zone).date().isoformat()])[0])
+                    if abs((day-datetime.now(app.zone).date()).days)>370:raise ValueError("Date outside supported range")
+                    return self.send_payload(200,app.schedule(day,params.get("refresh",["0"])[0]=="1",params.get("sport",["all"])[0]))
+                if self.command=="POST" and path=="/api/saved":
+                    event=validate_event(self.read_json(),app.zone)
+                    app.store.save(event)
+                    return self.send_payload(200,app.state())
+                if self.command=="DELETE" and path=="/api/saved":
+                    event_id=params.get("id",[""])[0]
+                    if not event_id or len(event_id)>240:raise ValueError("Invalid event ID")
+                    app.store.remove(event_id)
+                    return self.send_payload(200,app.state())
+                if self.command=="PUT" and path=="/api/channels":
+                    app.store.channels(validate_channels(self.read_json()))
+                    return self.send_payload(200,app.state())
+                return self.send_payload(404,{"error":"Not found"})
+            except (ValueError,KeyError,TypeError,json.JSONDecodeError):
+                return self.send_payload(400,{"error":"Invalid request or event details."})
+            except Exception as e:
+                print("Request failed:",type(e).__name__,flush=True)
+                return self.send_payload(503,{"error":"Companion temporarily unavailable. Try again."})
+        do_GET=route
+        do_POST=route
+        do_DELETE=route
+        do_PUT=route
+    return Handler
+
+def main():
+    parser=argparse.ArgumentParser(description="KeithSPN desktop guide + schedule API")
+    parser.add_argument("--demo",action="store_true",help="Use explicitly labeled synthetic schedule data")
+    parser.add_argument("--port",type=int,default=int(os.environ.get("PORT","8080")))
+    parser.add_argument("--host",default=os.environ.get("HOST","127.0.0.1"))
+    args=parser.parse_args()
+    token=os.environ.get("SPORTS_DECK_TOKEN","")
+    if len(token)<24:raise SystemExit("Set SPORTS_DECK_TOKEN to a random household access key of at least 24 characters.")
+    path=os.environ.get("SPORTS_DECK_DB","keithspn.sqlite3")
+    app=Companion(path,token,os.environ.get("SPORTS_DECK_ZIP","85207"),
+                  os.environ.get("SPORTS_DECK_TIMEZONE","America/Phoenix"),args.demo or os.environ.get("SPORTS_DECK_DEMO")=="1")
+    print(f"KeithSPN listening on {args.host}:{args.port}; demo={app.demo}",flush=True)
+    ThreadingHTTPServer((args.host,args.port),make_handler(app)).serve_forever()
+
+if __name__=="__main__":main()

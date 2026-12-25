@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#10131a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="KeithSPN">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <script src="/tv.js" defer></script>
+  <title>KeithSPN — Sports guide</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" type="image/png" href="/icon.png">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="offline" class="offline hidden" role="status"><span id="offline-text">You’re offline. Reconnect for listings and changes to your schedule.</span> <button id="retry" type="button">Retry</button></div>
+  <div id="login" class="login-screen">
+    <section class="login-card">
+      <div class="brand big"><img src="/wordmark.webp" alt="KeithSPN" class="brand-logo"></div>
+      <h1>Your sports guide</h1>
+      <p>Plan your day on the computer. Open your schedule and TV remote here on your phone.</p>
+      <form id="login-form">
+        <label for="access">Household access key</label>
+        <input id="access" type="password" required autocomplete="current-password" placeholder="Enter your access key">
+        <label class="remember" id="remember-row"><input type="checkbox" id="remember"> Keep me signed in on this device for 90 days</label>
+        <button id="enter" class="primary" type="submit">Open KeithSPN</button>
+      </form>
+      <p id="login-error" class="error-text" role="alert"></p>
+      <button class="install clear-link" type="button">Add to iPhone Home Screen</button>
+    </section>
+  </div>
+  <div id="app" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="brand"><img src="/wordmark.webp" alt="KeithSPN" class="brand-logo"></div>
+      <nav aria-label="Main">
+        <button data-view="guide" class="nav-button"><svg class="tab-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M7 14h3m4 0h3M7 17h3"/></svg><span>Guide</span></button>
+        <button data-view="saved" class="nav-button"><svg class="tab-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4.5L5 21z"/></svg><span>My schedule</span><span id="saved-total" class="nav-count">0</span></button>
+        <button id="go-remote" data-view="remote" class="nav-button"><svg class="tab-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="3"/><path d="M8 21h8M10 8l5 3-5 3z"/></svg><span>Remote</span></button>
+        <button data-view="channels" class="nav-button"><svg class="tab-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg><span>Channels</span></button>
+      </nav>
+      <div class="sidebar-note">
+        <strong>Your TV setup</strong>
+        <p id="location-label">Arizona local time</p>
+        <p>Sling · DIRECTV · ESPN · Peacock</p>
+      </div>
+      <button type="button" class="install clear-link">Install on iPhone</button>
+      <button id="logout" class="nav-button logout">Sign out</button>
+    </aside>
+    <main class="main">
+      <div id="demo" class="demo hidden">Demo mode — all event examples are synthetic, not real listings.</div>
+      <div class="topline">
+        <div><h1 id="page-title">Sports guide</h1><p id="time-zone" class="muted"></p></div>
+        <div class="actions"><button class="secondary" id="refresh">Refresh</button><button id="manual" class="primary">+ Add event</button></div>
+      </div>
+      <div id="notice" class="notice hidden" role="status"></div>
+      <section id="remote" class="hidden">
+        <div id="tv-setup" class="tv-intro">
+          <div><h2>Connect your Apple TV</h2>
+          <p>Set up one shortcut per app on this iPhone. Start with a service you already use.</p></div>
+          <button id="setup-tv" class="secondary">Set up shortcuts</button>
+        </div>
+        <div class="section-heading"><h2>Streaming apps</h2><button class="clear-link" id="edit-tv">Edit buttons</button></div>
+        <div class="tv-grid" id="tv-services"></div>
+        <div class="section-heading"><h2>TV controls</h2><button class="clear-link" id="help-tv">Setup help</button></div>
+        <div class="tv-grid controls" id="tv-controls"></div>
+        <p id="tv-feedback" role="status" class="muted"></p>
+        <p class="muted">Shortcuts open apps on your Apple TV. Choose the game or channel there.</p>
+      </section>
+      <section id="finder" aria-label="Find events">
+        <div id="categories" class="categories" role="group" aria-label="Filter by sport"></div>
+        <div class="filter-bar">
+          <input type="search" id="search" placeholder="Search teams, tournaments, races or channels" aria-label="Search teams, tournaments, races or channels">
+          <button type="button" class="secondary" id="filter-toggle" aria-expanded="false">Filters</button>
+          <label class="sort-label">Sort by <select id="sort"><option value="sport">Sport</option><option value="date">Date &amp; time</option></select></label>
+          <label class="check favorite-check"><input id="favorites-only" type="checkbox"><span aria-hidden="true">★</span> Favorites only</label>
+          <label class="check"><input id="confirmed" type="checkbox"> My channels only</label>
+        </div>
+        <div class="datebar">
+          <div id="period" role="group" aria-label="Choose dates">
+            <button data-period="day" aria-pressed="true">Day</button>
+            <button data-period="week" aria-pressed="false">7 days</button>
+            <button data-period="range" aria-pressed="false">Date range</button>
+            <button data-period="all" id="all-days" class="hidden" aria-pressed="false">All saved dates</button>
+          </div>
+          <form id="dates" class="day-control">
+            <button type="button" id="prev" class="icon-btn" aria-label="Previous day">‹</button>
+            <label class="date-field"><span id="from-label" class="hidden">From</span><input id="day" type="date" aria-label="Start date" required></label>
+            <label class="date-field hidden" id="through-label">Through<input id="through" type="date" aria-label="End date"></label>
+            <button type="submit" class="primary hidden" id="apply-dates">Search dates</button>
+            <button type="button" id="next" class="icon-btn" aria-label="Next day">›</button>
+            <button type="button" class="secondary today" id="today">Today</button>
+          </form>
+          <select id="division" aria-label="College teams" class="hidden"><option value="all">Men &amp; women</option><option value="men">Men’s teams</option><option value="women">Women’s teams</option></select>
+          <select id="tour-jump" class="hidden" aria-label="Jump to a tournament"></select>
+          <button class="clear-link hidden" id="clear">Clear filters</button>
+        </div>
+        <p class="range-note hidden" id="range-note">Select up to 31 days, including the end date.</p>
+        <p class="error-text hidden" id="date-error" role="alert"></p>
+      </section>
+      <section id="guide">
+        <div class="guide-grid">
+          <section class="list-pane">
+            <div id="progress" class="hidden"><progress id="meter" max="1" value="0" aria-label="Days checked"></progress><span id="progress-text" role="status"></span><button id="stop" class="clear-link">Stop</button></div>
+            <div id="coverage" class="notice hidden" role="status"></div>
+            <div class="section-heading"><h2 id="events-title">Today's events</h2><span id="event-count" class="muted"></span></div>
+            <div id="event-list" class="event-list"></div>
+            <details id="source-status" class="sources"><summary>Listing sources and coverage</summary><div id="sources"></div></details>
+          </section>
+          <aside class="plan-pane">
+            <div class="plan-header"><div><h2>My schedule</h2><p id="mini-label" class="muted">Saved for this day</p></div><span class="count-circle" id="day-count">0</span></div>
+            <div id="mini-schedule"></div>
+            <button class="secondary full" id="open-plan">See my full schedule</button>
+            <div class="plan-tip"><strong>Watch from the couch.</strong><p>Save a game here, then open My schedule on your iPhone to send a streaming app to Apple TV.</p></div>
+          </aside>
+        </div>
+      </section>
+      <section id="saved" class="hidden">
+        <div class="section-heading"><h2 id="plan-title">All saved dates</h2><span class="muted" id="saved-count"></span></div>
+        <div id="saved-list" class="event-list"></div>
+      </section>
+      <section id="channels" class="hidden">
+        <div class="channel-panel">
+          <h2>My channel access</h2>
+          <button type="button" class="install clear-link">Install KeithSPN on your iPhone</button>
+          <p class="muted">Select only services that you know carry each channel in your subscription. A confirmed channel is not a guarantee for a particular game; local restrictions, login requirements and NHL blackouts still apply.</p>
+          <div class="actions"><label for="new-channel" class="grow">Add a channel or streaming-only service<input id="new-channel" placeholder="e.g. B1G+"></label><button id="add-channel" class="secondary">Add channel</button></div>
+          <div id="channel-table" class="channel-table"></div>
+          <button id="save-channels" class="primary">Save channel access</button>
+        </div>
+      </section>
+    </main>
+  </div>
+  <dialog id="install-dialog" aria-labelledby="install-title">
+    <div class="section-heading"><h2 id="install-title">KeithSPN on iPhone</h2><button type="button" class="icon-btn" data-close aria-label="Close">×</button></div>
+    <img class="home-icon" src="/apple-touch-icon.png" width="76" height="76" alt="KeithSPN Home Screen icon">
+    <ol class="steps">
+      <li>Open this website in Safari on your iPhone.</li>
+      <li>Tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>. If needed, open the More menu to find Share.</li>
+      <li>Turn on <strong>Open as Web App</strong> if offered, then tap <strong>Add</strong>.</li>
+      <li>Open the KeithSPN icon and sign in with your household key. On a personal phone you can stay signed in for 90 days.</li>
+    </ol>
+    <p class="muted">Open Remote to connect your streaming shortcuts.</p>
+  </dialog>
+  <dialog id="tv-dialog" aria-labelledby="tv-title">
+    <div class="section-heading"><h2 id="tv-title">TV options</h2><button type="button" class="icon-btn" data-close aria-label="Close">×</button></div>
+    <div id="tv-body"></div>
+  </dialog>
+  <dialog id="event-dialog" aria-labelledby="manual-heading">
+    <form id="event-form">
+      <div class="section-heading"><h2 id="manual-heading">Add to my schedule</h2><button type="button" id="close-dialog" class="icon-btn" aria-label="Close">×</button></div>
+      <label>Sport or league<select id="manual-category">
+        <option value="collegeFootball">College football</option><option value="hockey">NHL</option>
+        <option value="collegeBasketball-men">Men’s college basketball</option><option value="collegeBasketball-women">Women’s college basketball</option>
+        <option value="collegeHockey-men">Men’s college hockey</option><option value="collegeHockey-women">Women’s college hockey</option>
+        <option value="cycling">Road cycling</option>
+        <option value="golf">Golf</option><option value="tennis">Tennis · Grand Slams</option>
+      </select></label>
+      <label id="slam-select" class="hidden">Grand Slam<select id="manual-slam">
+        <option>Australian Open</option><option>French Open</option><option>Wimbledon</option><option>US Open</option>
+      </select></label>
+      <label><span id="manual-name">Event name</span><input id="manual-title" required maxlength="240" placeholder="e.g. Wisconsin vs. Michigan"></label>
+      <label class="check"><input type="checkbox" id="manual-star"> Mark as a favorite</label>
+      <label>Date<input id="manual-day" type="date" required></label>
+      <label>Time (Arizona local, optional)<input id="manual-time" type="time"></label>
+      <label>Channel / service, if known<input id="manual-network" maxlength="100" placeholder="e.g. Peacock"></label>
+      <p id="manual-error" role="alert" class="error-text hidden"></p>
+      <button class="primary" type="submit" id="manual-submit">Save event</button>
+    </form>
+  </dialog>
+</body>
+</html>
