@@ -1,6 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const categories = [["all","All sports"],["collegeFootball","College football"],["hockey","NHL"],
+const categories = [["all","All sports"],["nfl","NFL"],["collegeFootball","College football"],["hockey","NHL"],
   ["collegeBasketball","College basketball"],["collegeHockey","College hockey"],["cycling","Road cycling"],
   ["golf","Golf"],["tennis","Tennis"]];
 const sportName = Object.fromEntries(categories);
@@ -132,6 +132,10 @@ async function fetchGuide(force=false){
   const {start,end,cat:scope}=guide;
   const total=daysBetween(start,end)+1;
   const data=listing={scope,start,end,total,checked:0,events:new Map(),reports:new Map(),failed:[],stopped:false};
+  // Offer Save immediately. The daily feed uses these IDs to refresh the cards.
+  if(scope==="all"||scope==="nfl"){
+    for(const e of state.publishedNFL||[])if(start<=e.day&&e.day<=end)data.events.set(e.id,e);
+  }
   $("refresh").disabled=true;setHidden($("progress"),false);
   $("meter").max=total;
   render();
@@ -190,6 +194,8 @@ function navigate(next){
 }
 function controls(){
   const f=filters,range=f.period==="range";
+  const searchLabel=view==="saved"?"Search saved events":"Search teams, races or TV";
+  $("search").placeholder=searchLabel;$("search").setAttribute("aria-label",searchLabel);
   $("date-error").textContent="";setHidden($("date-error"),true);
   $("search").value=f.query;$("confirmed").checked=f.confirmed;$("favorites-only").checked=f.favorite;
   $("sort").value=f.sort;$("division").value=f.division;
@@ -275,6 +281,8 @@ function matches(e,words){
   if(f.confirmed&&!confirmedApps(e).length)return false;
   if(!words.length)return true;
   const aliases=[e.categories.includes("wisconsin")?"Wisconsin Badgers":"",
+    sport==="nfl"?"NFL pro football":"",
+    sport==="nfl"&&/\b(Packers|Green Bay|GB)\b/i.test(e.title)?"Green Bay Packers GB":"",
     sport==="hockey"?"hockey":"",sport==="hockey"&&norm(e.title).includes("canadiens")?"Montréal Canadiens Habs":"",
     sport==="tennis"&&norm(e.title).includes("frenchopen")?"Roland Garros":"",
     sport==="cycling"?"international road race cycling":""];
@@ -304,12 +312,27 @@ function render(){
   $(live?"events-title":"plan-title").textContent=range;
   $(live?"event-count":"saved-count").textContent=items.length+(live?" listed":" saved");
   if(!items.length){
+    if(!live&&words.length){
+      const next={...newFilters(),query:f.query};
+      if(f.period!=="all"&&f.start>=plusDay(next.start,-370)&&f.end<=plusDay(next.start,370)){
+        Object.assign(next,{start:f.start,end:f.end,period:f.period});
+      }
+      empty(host,"No matching saved events","Search the guide to find a game and save it.");
+      const when=next.period==="day"?dayText(next.start):"these dates";
+      host.append(btn("Search Guide for "+when,"primary more",()=>{guide=next;navigate("guide");}));
+      return;
+    }
     if(live&&request)empty(host,"Checking listings…","Results appear as each day loads.");
     else if(live&&(listing.failed.length||listing.stopped||[...listing.reports.values()].some(r=>r.issues)))
       empty(host,"No matches in the available listings","Coverage is incomplete. Try Refresh, change the filters or add an event.");
     else if(f.cat==="tennis"&&live)empty(host,"No matching Grand Slam listings","Choose a tournament above or change the dates. Tennis covers only the Australian Open, French Open, Wimbledon and US Open.");
     else if(!live&&!state.saved.length)empty(host,"No saved events yet","Save a listing in Sports guide or add a future event.");
     else empty(host,"No matching events","Try different filters or dates. If you already know the date, use Add event.");
+    if(live&&words.length&&(enabled||f.cat!=="all")){
+      host.append(btn("Search all sports without filters","secondary more",()=>{
+        const query=f.query;clearFilters();f.query=query;update();
+      }));
+    }
     return;
   }
   const groups=new Map(),sportOrder=[...Object.keys(sportName),"other"];
@@ -514,7 +537,6 @@ for(const b of document.querySelectorAll(".install")){
 document.addEventListener("tv-settings",render);
 TV.init();
 setHidden($("remember-row"),!secure);
-if(window.innerWidth<=700)$("search").placeholder="Search games, races or TV";
 if("serviceWorker" in navigator&&window.isSecureContext){
   navigator.serviceWorker.register("/sw.js",{scope:"/",updateViaCache:"none"}).catch(()=>{
     $("offline-text").textContent="Offline startup is unavailable. Your guide still works while online.";

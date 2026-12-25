@@ -11,12 +11,12 @@ from datetime import date, datetime, time, timezone, timedelta
 from zoneinfo import ZoneInfo
 from http.cookies import SimpleCookie, CookieError
 import secrets, hashlib, hmac, json, sqlite3, threading, time as clock, os, argparse
-from feeds import fetch_day, build_event, parse_iso, norm, event_sort, CATEGORIES, SPORTS, sport_event, TOURNAMENTS, slam_name, tournament_day
+from feeds import fetch_day, build_event, parse_iso, norm, event_sort, CATEGORIES, SPORTS, sport_event, TOURNAMENTS, slam_name, tournament_day, published_nfl
 
 HERE=Path(__file__).resolve().parent
 STATIC=HERE/"static"
-DEFAULT_APPS=["Sling","DIRECTV","ESPN","Peacock","HBO Max","FloBikes"]
-CHANNELS=["ESPN","ESPN2","ESPN+","ESPNU","ABC","FOX","FS1","FS2","CBS","CBS Sports Network","NBC","NBCSN","BTN","Big Ten Network","B1G+","TNT","TBS","truTV","NHL Network","Peacock","Golf Channel","Tennis Channel","FloBikes","Max","HBO Max","USA Network","Regional sports network"]
+DEFAULT_APPS=["Sling","DIRECTV","ESPN","Peacock","Netflix","HBO Max","FloBikes"]
+CHANNELS=["ESPN","ESPN2","ESPN+","ESPNU","ABC","FOX","FS1","FS2","CBS","CBS Sports Network","NBC","NBCSN","BTN","Big Ten Network","B1G+","TNT","TBS","truTV","NHL Network","NFL Network","Netflix","Peacock","Golf Channel","Tennis Channel","FloBikes","Max","HBO Max","USA Network","Regional sports network"]
 MAX_REQUEST=100_000
 SESSION_COOKIE="__Host-keithspn"
 REMEMBER_SECONDS=90*86400
@@ -105,13 +105,14 @@ def demo_schedule(day,zone):
         return build_event("demo:"+day.isoformat()+":"+str(i),title,league,cat,day,dt,networks,
                            "DEMO • not a real event","","Illustration",featured,apps,"start" if dt else "unknown")
     return {"day":day.isoformat(),"timezone":zone.key,"fetchedAt":datetime.now(timezone.utc).isoformat(),
-            "demo":True,"sources":[{"name":"Synthetic demo","state":"ok","count":6}],
+            "demo":True,"sources":[{"name":"Synthetic demo","state":"ok","count":7}],
             "events":[item(1,"International road race (demo)","Pro cycling",["cycling"],6,30,[],False),
                       item(2,"Wisconsin vs. Example State (demo)","College football",["collegeFootball","wisconsin"],10,0,["ESPN"],True),
                       item(3,"Wisconsin basketball exhibition (demo)","Men’s college basketball",["collegeBasketball","wisconsin"],15,0,["BTN"],True),
                       item(4,"Montreal Canadiens vs. Example Club (demo)","NHL",["hockey"],17,0,["ESPN+"],True,["ESPN"]),
                       item(5,"Lake State vs. Valley (demo)","Women’s college hockey",["collegeHockey"],None,0,[],False),
-                      item(6,"Desert Invitational (demo)","PGA Tour",["golf"],11,30,["Golf Channel"],False)]}
+                      item(6,"Desert Invitational (demo)","PGA Tour",["golf"],11,30,["Golf Channel"],False),
+                      item(7,"Green Bay Packers vs. Example Team (demo)","NFL",["nfl"],11,0,["Netflix"],False,["Netflix"])]}
 
 class Companion:
     def __init__(self,db_path,token,postal="85207",zone_id="America/Phoenix",demo=False):
@@ -122,7 +123,8 @@ class Companion:
     def state(self):
         result=self.store.state()
         result.update({"tournaments":[{"tour":t,"name":n,"start":a,"end":b} for t,n,a,b,url in TOURNAMENTS],"timezone":self.zone.key,"postalCode":self.postal,"services":DEFAULT_APPS,
-                       "channelSuggestions":CHANNELS,"demo":self.demo})
+                       "channelSuggestions":CHANNELS,"demo":self.demo,
+                       "publishedNFL":[] if self.demo else published_nfl(self.zone)})
         return result
     def session_digest(self,session):
         # A household key change invalidates old sessions. Only digests go to disk.

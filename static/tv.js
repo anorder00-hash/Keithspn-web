@@ -5,7 +5,8 @@ const TV=(()=>{
   const slot="keithspn-tv-v1";
   const services=[
     ["sling","Sling","Sling","orange"],["directv","DIRECTV","DIRECTV","blue"],
-    ["espn","ESPN","ESPN","red"],["peacock","Peacock","Peacock","purple"]
+    ["espn","ESPN","ESPN","red"],["peacock","Peacock","Peacock","purple"],
+    ["netflix","Netflix","Netflix","red"]
   ];
   const controls=[
     ["wake","Wake TV","Wake","green","Wake Apple TV"],
@@ -35,7 +36,8 @@ const TV=(()=>{
     if(!Array.isArray(data))data=[];
     const usable=data.filter(x=>x&&validName(x.shortcut)&&validName(x.name));
     entries=defaults.map(d=>{
-      const old=usable.find(x=>x.id===d.id);
+      const old=usable.find(x=>x.id===d.id)||(!d.control&&usable.find(x=>
+        /^extra-[a-f0-9-]+$/.test(x.id)&&key(x.name)===key(d.name)));
       return old?{...d,shortcut:old.shortcut,tested:old.tested===true}:{...d};
     });
     for(const item of usable){
@@ -164,18 +166,20 @@ const TV=(()=>{
     const feedback=elem("p","","tv-message");feedback.setAttribute("role","status");
     const apps=entries.filter(x=>!x.control),verified=apps.filter(x=>x.tested);
     const match=x=>confirmed.some(n=>key(n)===key(x.name));
+    const listed=x=>(event.listedServices||[]).some(n=>key(n)===key(x.name));
+    const priority=x=>2*Number(match(x))+Number(listed(x));
     if(verified.length){
       body.append(elem("p","Launch an app, then select the game on the TV.","tv-hint"));
-      for(const e of verified.sort((a,b)=>Number(match(b))-Number(match(a)))){
+      for(const e of verified.sort((a,b)=>priority(b)-priority(a))){
         const a=launch("Open "+e.name,"tv-link secondary",e,feedback);
         a.append(elem("small",match(e)?"Confirmed channel":"Check access",""));
         body.append(a);
       }
     }else body.append(elem("p","Set up a streaming shortcut on this iPhone first.","tv-hint"));
     body.append(feedback);
-    const pending=apps.filter(x=>!x.tested).sort((a,b)=>Number(match(b))-Number(match(a)));
+    const pending=apps.filter(x=>!x.tested).sort((a,b)=>priority(b)-priority(a));
     if(pending.length){
-      const list=elem("details","","tv-fallback");list.open=!verified.length;
+      const list=elem("details","","tv-fallback");list.open=!verified.length||pending.some(priority);
       list.append(elem("summary","Set up an app"));
       for(const e of pending)list.append(button("Set up "+e.name,"tv-link secondary",()=>edit(e)));
       body.append(list);

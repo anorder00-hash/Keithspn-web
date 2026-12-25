@@ -17,7 +17,7 @@ ROAD_CALENDARS = {
     2027: "https://calendar.google.com/calendar/ical/9c88845985f0a95cdd218aef71b8968d7e7045d4310fe254aa0388746bf8f34d%40group.calendar.google.com/public/basic.ics",
 }
 ZONE = ZoneInfo("America/Phoenix")
-SPORTS = {"collegeFootball", "hockey", "collegeBasketball", "collegeHockey", "cycling", "golf", "tennis"}
+SPORTS = {"nfl", "collegeFootball", "hockey", "collegeBasketball", "collegeHockey", "cycling", "golf", "tennis"}
 # Keep the legacy Wisconsin tag for older saved entries and source reconciliation.
 CATEGORIES = SPORTS | {"wisconsin"}
 _PUBLIC_CACHE = OrderedDict()
@@ -112,6 +112,27 @@ def is_habs(teams):
     return any(norm(t.get("displayName","")) == "montrealcanadiens" or
                (norm(t.get("location","")) == "montreal" and norm(t.get("name","")) == "canadiens") for t in teams)
 
+# The NFL's published Christmas schedule is available immediately, even while
+# the daily scoreboard is loading. UTC keeps the evening game on the right day.
+NFL_CHRISTMAS_URL = "https://www.nfl.com/news/christmas-netflix-2026-nfl-schedule-release"
+NFL_CHRISTMAS = (
+    # ESPN game ID, full matchup, kickoff UTC, U.S. network per NFL.com.
+    ("401873141", "Green Bay Packers at Chicago Bears", "2026-12-25T18:00:00Z", "Netflix"),
+    ("401873142", "Buffalo Bills at Denver Broncos", "2026-12-25T21:30:00Z", "Netflix"),
+    ("401873143", "Los Angeles Rams at Seattle Seahawks", "2026-12-26T01:15:00Z", "FOX"),
+)
+
+def published_nfl(zone):
+    rows=[]
+    for game_id,title,stamp,channel in NFL_CHRISTMAS:
+        start=parse_iso(stamp)
+        day=start.astimezone(zone).date()
+        # Share the live feed ID so saving before the refresh never creates a duplicate.
+        rows.append(build_event("espn:football/nfl:"+game_id,title,"NFL",["nfl"],day,start,[channel],
+                                "NFL.com Christmas schedule",NFL_CHRISTMAS_URL,
+                                listed_services=["Netflix"] if channel=="Netflix" else []))
+    return rows
+
 def espn_parse(payload, day, zone, league, category, path, source_url, wisconsin_only=False):
     if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
         raise ValueError("scoreboard response format not recognized")
@@ -135,6 +156,7 @@ def espn_parse(payload, day, zone, league, category, path, source_url, wisconsin
                 broadcaster_names.extend(n for n in b.get("names",[]) if isinstance(n,str))
         for b in comp.get("geoBroadcasts",[]):
             if not isinstance(b,dict): continue
+            if category=="nfl" and str(b.get("region") or "us").lower() not in ("us","usa"): continue
             media_type = b.get("type") or {}
             if "radio" in str(media_type.get("shortName","")).lower(): continue
             name = (b.get("media") or {}).get("shortName")
@@ -143,6 +165,11 @@ def espn_parse(payload, day, zone, league, category, path, source_url, wisconsin
         if isinstance(broadcast,str): broadcaster_names.append(broadcast)
         has_time = comp.get("timeValid", event.get("timeValid", True)) is not False and "tbd" not in status_name.lower()
         title = event.get("name") or event.get("shortName")
+        if category=="nfl":
+            sides={c.get("homeAway"):(c.get("team") or {}).get("displayName")
+                   for c in comp.get("competitors",[]) if isinstance(c,dict) and isinstance(c.get("team"),dict)}
+            if sides.get("away") and sides.get("home"):
+                title=sides["away"]+" at "+sides["home"]
         if not title or not event.get("id"): continue
         links = event.get("links") or []
         detail_url = next((l.get("href") for l in links if isinstance(l,dict) and isinstance(l.get("href"),str)
@@ -150,6 +177,9 @@ def espn_parse(payload, day, zone, league, category, path, source_url, wisconsin
         # ESPN channel labels aren't a proof that a streaming account can play it.
         apps = ["Peacock" for n in broadcaster_names if norm(n) == "peacock"]
         if any(norm(n) == "espn+" for n in broadcaster_names): apps.append("ESPN")
+        if category=="nfl":
+            streams={"netflix":"Netflix","primevideo":"Prime Video","amazonprimevideo":"Prime Video"}
+            apps.extend(streams[norm(n)] for n in broadcaster_names if norm(n) in streams)
         entry=build_event("espn:"+path+":"+str(event["id"]), title, league, categories, day,
                                   dt if has_time else None, broadcaster_names, "ESPN scoreboard",
                                   detail_url, status_name, uw or is_habs(teams), apps)
@@ -1119,7 +1149,11 @@ def event_sort(event):
 def merge_events(events):
     """Match exact event IDs, or conservative same-title/time matches. Keep source labels."""
     result=[]
-    for e in sorted(events,key=lambda x: (0 if x["id"].startswith("espn:") else 1 if x["id"].startswith("nhl:") else 2,x["id"])):
+    def source_order(e):
+        # The live ESPN record carries current kickoff and status for an identical ID.
+        priority=0 if e["id"].startswith("espn:") else 1 if e["id"].startswith("nhl:") else 2
+        return priority,e["id"],e["sourceName"]!="ESPN scoreboard"
+    for e in sorted(events,key=source_order):
         match=None
         for old in result:
             if old["id"]==e["id"]:
@@ -1156,6 +1190,10 @@ def merge_events(events):
 def fetch_day(day,zone=ZONE,postal="85207",listing_url=None,listing_token=None,sport="all"):
     if sport!="all" and sport not in SPORTS: raise ValueError("Unsupported sport")
     tasks=[]
+    if sport in ("all","nfl"):
+        tasks.append(("ESPN NFL",lambda: espn(day,zone,"NFL","nfl","football/nfl")))
+        published=[row for row in published_nfl(zone) if row["day"]==day.isoformat()]
+        if published:tasks.append(("NFL.com Christmas schedule",lambda: published))
     if sport in ("all","collegeFootball"):
         tasks.extend([
             ("ESPN college football (FBS)", lambda: espn(day,zone,"College football","collegeFootball","football/college-football",80)),

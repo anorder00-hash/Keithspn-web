@@ -1,7 +1,7 @@
 "use strict";
 // Only the public app shell is cacheable. Requests carrying private data always
 // go to the server and never enter Cache Storage, even during a network failure.
-const CACHE="keithspn-shell-v3";
+const CACHE="keithspn-shell-v4";
 const SHELL=["/","/app.js","/tv.js","/style.css","/wordmark.webp","/manifest.webmanifest",
   "/icon.png","/icon-192.png","/icon-512.png","/apple-touch-icon.png"];
 self.addEventListener("install",event=>event.waitUntil((async()=>{
