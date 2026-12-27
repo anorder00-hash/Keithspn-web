@@ -45,7 +45,7 @@
       <div class="sidebar-note">
         <strong>Your TV setup</strong>
         <p id="location-label">Arizona local time</p>
-        <p>Sling · DIRECTV · ESPN · Peacock</p>
+        <p>DIRECTV · ESPN · Peacock</p>
       </div>
       <button type="button" class="install clear-link">Install on iPhone</button>
       <button id="logout" class="nav-button logout">Sign out</button>
@@ -84,7 +84,7 @@
             <button data-period="day" aria-pressed="true">Day</button>
             <button data-period="week" aria-pressed="false">7 days</button>
             <button data-period="range" aria-pressed="false">Date range</button>
-            <button data-period="all" id="all-days" class="hidden" aria-pressed="false">All saved dates</button>
+            <button data-period="all" id="all-days" class="hidden" aria-pressed="false">Upcoming</button>
           </div>
           <form id="dates" class="day-control">
             <button type="button" id="prev" class="icon-btn" aria-label="Previous day">‹</button>
@@ -119,10 +119,16 @@
         </div>
       </section>
       <section id="saved" class="hidden">
-        <div class="section-heading"><h2 id="plan-title">All saved dates</h2><span class="muted" id="saved-count"></span></div>
+        <div class="section-heading"><h2 id="plan-title">Upcoming</h2><span class="muted" id="saved-count"></span></div>
         <div id="saved-list" class="event-list"></div>
       </section>
       <section id="channels" class="hidden">
+        <div class="channel-panel" id="playback-panel">
+          <h2>Apple TV playback</h2>
+          <p class="muted">Game buttons exclude Sling. The Apple TV app chooses which provider to highlight. Keep Auto-Select off until you’ve removed or offloaded Sling and checked that DIRECTV is highlighted.</p>
+          <button type="button" id="allow-select" class="secondary">Allow DIRECTV Auto-Select</button>
+          <p id="select-status" role="status" class="muted"></p>
+        </div>
         <details id="apple-panel" class="channel-panel">
           <summary>Apple TV game links</summary>
           <p class="muted">KeithSPN checks Apple’s listings automatically. If a team is missing, add one of its Apple Sports links here. KeithSPN can use that team’s schedule to find more games.</p>
@@ -137,7 +143,7 @@
         <div class="channel-panel">
           <h2>My channel access</h2>
           <button type="button" class="install clear-link">Install KeithSPN on your iPhone</button>
-          <p class="muted">Select only services that you know carry each channel in your subscription. A confirmed channel is not a guarantee for a particular game; local restrictions, login requirements and NHL blackouts still apply.</p>
+          <p class="muted">We filled in sports channels from DIRECTV MySports Original and MyEntertainment. ESPN+ and conference streams use the ESPN app with ESPN Unlimited. Check local stations and adjust any channel below. Sign-in requirements and blackouts still apply.</p>
           <div class="actions"><label for="new-channel" class="grow">Add a channel or streaming-only service<input id="new-channel" placeholder="e.g. B1G+"></label><button id="add-channel" class="secondary">Add channel</button></div>
           <div id="channel-table" class="channel-table"></div>
           <button id="save-channels" class="primary">Save channel access</button>

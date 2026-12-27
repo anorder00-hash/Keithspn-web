@@ -4,7 +4,7 @@ from pathlib import Path
 import json, sys, sqlite3, tempfile, unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from apple import apple_id, parse_event, matches, AppleUnavailable
+from apple import apple_id, parse_event, matches, likely, AppleUnavailable
 from feeds import build_event, ZONE
 from server import Companion
 import test_webapp
@@ -29,6 +29,30 @@ def page(**changes):
     return '<script id="serialized-server-data">'+json.dumps({"data":[{"data":{"eventResource":r}}]})+'</script>'
 
 class Tests(unittest.TestCase):
+    def test_college_basketball_names_and_teams(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app=Companion(folder+"/state","test")
+            for division,school,apple_name,host in [
+                    ("Women’s","LSU Tigers","LSU Lady Tigers","Alcorn State Lady Braves"),
+                    ("Men’s","Cleary University Cougars","Cleary Cougars","Duquesne Dukes"),
+                    ("Men’s","McDaniel Green Terror","McDaniel College Green Terror","George Mason Patriots")]:
+                event=dict(game(),categories=["collegeBasketball"],league=division+" college basketball",title=school+" at "+host)
+                raw=page(sportName="Basketball",leagueAbbreviation="wcbk" if division=="Women’s" else "cbk",
+                         leagueName=event["league"],competitors=[{"name":apple_name,"isHome":False},{"name":host,"isHome":True}])
+                r=parse_event(raw,GAME)
+                link="https://tv.apple.com/us/sporting-event/"+(apple_name+" at 6 "+host).lower().replace(" ","-")+"/"+GAME
+                self.assertTrue(likely(event,link))
+                self.assertTrue(matches(event,r,ZONE))
+                self.assertFalse(matches(event,dict(r,gender="m" if division=="Women’s" else "w"),ZONE))
+                self.assertFalse(matches(event,dict(r,stamp=STAMP+3600),ZONE))
+                self.assertFalse(matches(dict(event,title=school+" at Other Team"),r,ZONE))
+                self.assertTrue(app.apple.team_pages(event))
+            same=dict(event,title="Kentucky Wildcats at Other Team")
+            men=app.apple.team_pages(same)
+            women=app.apple.team_pages(dict(same,league="Women’s college basketball"))
+            self.assertTrue(men and women and set(men).isdisjoint(women))
+            app.apple.pool.shutdown()
+
     def test_ids_and_domains(self):
         self.assertEqual(apple_id(SHARE+"?tz=MST&c=private"),GAME)
         self.assertEqual(apple_id(URL),GAME)
@@ -95,7 +119,27 @@ class API(unittest.TestCase):
     call=test_webapp.WebApp.call
     login=test_webapp.WebApp.login
     denied=test_webapp.WebApp.denied
-    def test_apple_contract(self):
+    def test_automatic_select_needs_explicit_permission(self):
+        self.app.demo=False
+        self.denied(401,"/api/auto-select",method="PUT",body={"allowed":True})
+        cookie=self.login()
+        self.denied(400,"/api/auto-select",cookie,method="PUT",body={"allowed":"false"})
+        self.assertFalse(self.app.state()["allowDirectvSelect"])
+        def check(allow):
+            with patch.object(self.app.apple,"resolve",return_value={"status":"ready","live":True,"appleTVURL":URL}):
+                _,raw=self.call("/api/apple/resolve",token=self.key,method="POST",body=game(),web=False)
+            ans=json.loads(raw)
+            self.assertEqual(ans["appleTVURL"],URL)
+            self.assertTrue(ans["eventLive"])
+            self.assertIs(ans["live"],allow)
+        check(False)
+        for permission in (True,False):
+            self.call("/api/auto-select",cookie,method="PUT",body={"allowed":permission})
+            check(permission)
+            self.assertIs(Companion(self.path,self.key).state()["allowDirectvSelect"],permission)
+
+    @patch("server.schedule_now",return_value=datetime.fromtimestamp(STAMP-100,ZONE))
+    def test_apple_contract(self,_now):
         self.app.demo=False
         self.app.apple.fetch=lambda url:page() if url.startswith("https://sports.apple.com/event/") else '<a href="'+URL+'">'
         for path in ["/api/apple/import","/api/apple/resolve"]:

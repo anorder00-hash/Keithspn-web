@@ -69,9 +69,26 @@ def sport_from_apple(r):
 
 def gender(text):
     n=norm(text)
-    if "women" in n or n.startswith(("ncaaw","wcbb","wbb","wcha")):return "w"
-    if "men" in n or n.startswith(("ncaam","mcbb","mbb")):return "m"
+    if "women" in n or n.startswith(("ncaaw","wcbb","wbb","wcha","wcbk")):return "w"
+    if "men" in n or n.startswith(("ncaam","mcbb","mbb","cbk")):return "m"
     return ""
+
+# Different teams at a school can use the very same display name. Keep their
+# Apple identifiers and alternate spellings scoped to the correct competition.
+def team_scope(sport,league):
+    return sport+":"+gender(league) if sport=="collegeBasketball" else sport
+
+COURT_NAMES={
+    "collegeBasketball:w":(("LSU Tigers","LSU Lady Tigers"),),
+    "collegeBasketball:m":(("Cleary University Cougars","Cleary Cougars"),
+                           ("McDaniel Green Terror","McDaniel College Green Terror")),
+}
+def team_names(e,side):
+    name=norm(side)
+    for pair in COURT_NAMES.get(team_scope(sport_of(e),e["league"]),()):
+        aliases={norm(x) for x in pair}
+        if name in aliases:return aliases
+    return {name}
 
 def slug(value):
     s=unicodedata.normalize("NFKD",value.casefold()).encode("ascii","ignore").decode()
@@ -142,8 +159,10 @@ def matches(e,r,zone):
         tournament=norm(e["title"].split(" · ")[0])
         if not tournament or tournament not in norm(r["title"]+" "+r["league"]):return False
     ordered=re.search(r"\s(?:at|@)\s",e["title"],re.I)
+    away,home=(team_names(e,s) for s in sides)
+    if away & home:return False
     for left,right in (r["teams"],r["teams"][::-1]):
-        if a in left["aliases"] and b in right["aliases"]:
+        if away.intersection(left["aliases"]) and home.intersection(right["aliases"]):
             if ordered and (left["home"] is not False or right["home"] is not True):return False
             return True
     return False
@@ -154,7 +173,7 @@ def urls(page):
 def likely(e,url):
     label=norm(TV.fullmatch(url)[1])
     names=parts(e)
-    if names:return all(norm(x) and norm(x) in label for x in names)
+    if names:return all(any(n and n in label for n in team_names(e,x)) for x in names)
     return label==norm(e["title"])
 
 def team_url(name,key):
@@ -199,7 +218,8 @@ class AppleIndex:
             for t in r["teams"]:
                 if not t["team"]:continue
                 for alias in t["aliases"]:
-                    db.execute("INSERT OR REPLACE INTO apple_teams VALUES(?,?,?,?)",(r["sport"],alias,t["team"],t["name"]))
+                    db.execute("INSERT OR REPLACE INTO apple_teams VALUES(?,?,?,?)",
+                               (team_scope(r["sport"],r["league"]),alias,t["team"],t["name"]))
         return r
 
     def learn(self,url):
@@ -218,19 +238,45 @@ class AppleIndex:
 
     def team_pages(self,e):
         tag=sport_of(e)
-        teams=DIRECTORY.get(tag,{})
+        scope=team_scope(tag,e["league"])
+        teams=DIRECTORY.get(scope,{})
         result=[]
         with self.store.connect() as db:
-            for side in parts(e):
-                k=norm(side)
+            sides=parts(e)
+            if tag=="collegeBasketball":sides.reverse()
+            for side in sides:
+                keys=team_names(e,side)
                 for name,key in teams.items():
-                    if norm(name)==k or (name=="Wisconsin Badgers" and k=="wisconsin"):result.append(team_url(name,key))
-                for name,key in db.execute("SELECT title,team FROM apple_teams WHERE sport=? AND name=? LIMIT 3",(tag,k)):
-                    result.append(team_url(name,key))
+                    if norm(name) in keys or (name=="Wisconsin Badgers" and "wisconsin" in keys):result.append(team_url(name,key))
+                for k in sorted(keys):
+                    for name,key in db.execute("SELECT title,team FROM apple_teams WHERE sport=? AND name=? LIMIT 3",(scope,k)):
+                        result.append(team_url(name,key))
         return list(dict.fromkeys(result))[:4]
 
     def indexes(self,e):
         tag=sport_of(e)
+        scope=team_scope(tag,e["league"])
+        if tag=="collegeBasketball":
+            # Apple's related games are league-specific. Start from a current
+            # event or a rolling team schedule, never a fixed game or a date.
+            with self.store.connect() as db:
+                rows=db.execute("SELECT body FROM apple_events WHERE sport=? AND stamp>? ORDER BY stamp LIMIT 48",
+                                (tag,time.time()-4*3600)).fetchall()
+            for (body,) in rows:
+                row=json.loads(body)
+                if row.get("gender")==gender(e["league"]):
+                    yield row["url"]
+                    break
+            teams=DIRECTORY.get(scope,{})
+            anchors={"m":("Duquesne Dukes","Kentucky Wildcats"),"w":("LSU Lady Tigers","Duke Blue Devils")}
+            for name in anchors.get(gender(e["league"]),()):
+                if name not in teams:continue
+                try:links=self.links(team_url(name,teams[name]))
+                except AppleUnavailable:continue
+                if links:
+                    yield links[0]
+                    break
+            return
         # Follow a current league listing to its related games, even if neither
         # team of this particular matchup is known to the household yet.
         with self.store.connect() as db:

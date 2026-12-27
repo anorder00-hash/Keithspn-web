@@ -43,7 +43,7 @@ test("filter both launch and setup buttons, including when no provider is known"
     button.click();
     return roots["tv-body"].children.filter(e=>e.className?.includes("tv-link")).map(e=>e.textContent);
   }
-  assert.deepEqual(options(rams,["DIRECTV","Sling","Direct TV"]),["Open DIRECTV","Set up Sling"]);
+  assert.equal(watch(rams,["DIRECTV","Sling","Direct TV"]).textContent,"Open DIRECTV");
   assert.deepEqual(options(rams,[]),[]);
   assert.deepEqual(options({...rams,listedServices:["Peacock"]},["DIRECTV"]),["Open DIRECTV","Set up Peacock"]);
   assert.deepEqual(options({...rams,broadcasts:[]},[]),[]);
@@ -64,10 +64,16 @@ test("an unverified Netflix shortcut offers setup without launching", () => {
     assert.equal(setup.href, undefined);
   }
 });
-test("retain explicit choices and leave ambiguous or unrelated listings alone", () => {
+test("never launch Sling for a game, even with old shortcuts or channel mappings", () => {
   const watch = watchWith([netflix,sling]);
-  assert.equal(watch(game, ["Sling"]).textContent, "Open Sling");
-  assert.equal(watch(game, ["Sling","Netflix"]).textContent, "TV options");
-  assert.equal(watch({...game,listedServices:["Netflix","Sling"]}, []).textContent, "TV options");
+  assert.equal(watch(game, ["Sling"]).textContent, "Open Netflix");
+  assert.equal(watch(game, ["Sling","Netflix"]).textContent, "Open Netflix");
+  assert.equal(watch({...game,listedServices:["Netflix","Sling"]}, []).textContent, "Open Netflix");
+  for(const name of ["Sling","Sling TV","SLING Blue","sling orange + blue"]){
+    const only=watch({...rams,broadcasts:[name],listedServices:[name]},[name]);
+    assert.equal(only.textContent,"TV options");
+    assert.equal(only.href,undefined);
+  }
+  assert.equal(watchWith([{...directv,shortcut:"Dad TV - Sling"}])(rams,["DIRECTV"]).href,undefined);
   assert.equal(watch({...game,broadcasts:["FOX"],listedServices:[]}, []).textContent, "TV options");
 });

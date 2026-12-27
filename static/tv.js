@@ -181,18 +181,22 @@ const TV=(()=>{
     if(id==="slingtv")return "sling";
     return id;
   }
+  // The manual Remote is independent. Never route an event to Sling, including
+  // through an old channel mapping or a differently labelled shortcut.
+  function blocked(name){return serviceKey(name).startsWith("sling");}
   // Some manual entries have only a streaming service as the broadcast label.
   // Ordinary channels (FOX, ESPN, NBC, etc.) need a household provider mapping.
   const streaming=new Map([["netflix","Netflix"],["peacock","Peacock"],["flobikes","FloBikes"],
-    ["hbomax","HBO Max"],["primevideo","Prime Video"],["directv","DIRECTV"],["sling","Sling"]]);
+    ["hbomax","HBO Max"],["primevideo","Prime Video"],["directv","DIRECTV"]]);
   function providersFor(event,confirmed){
     // A shortcut only tells us how to open an app. The event listing and
     // channel settings determine which apps belong on this particular card.
     const choices=new Map();
     function add(name,fromChannel){
       const id=serviceKey(name);
-      if(!id||choices.has(id))return;
+      if(!id||blocked(name)||choices.has(id))return;
       const app=entries.find(e=>!e.control&&serviceKey(e.name)===id);
+      if(app&&key(app.shortcut).includes("sling"))return;
       choices.set(id,{name:app?.name||name,app,fromChannel});
     }
     for(const name of confirmed)add(name,true);
@@ -257,5 +261,5 @@ const TV=(()=>{
     };
     root("setup-tv").addEventListener("click",help);root("help-tv").addEventListener("click",help);
   }
-  return {init,watch,shortcutURL};
+  return {init,watch,shortcutURL,blocked};
 })();

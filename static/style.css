@@ -260,7 +260,8 @@ body:has(dialog[open]){overflow:hidden}
  .filter-bar .check{font-size:.81rem}
 }
 
-#apple-panel{margin-bottom:1rem}
+#apple-panel,#playback-panel{margin-bottom:1rem}
+#select-status{margin-bottom:0}
 #apple-panel summary{cursor:pointer;font-weight:750;font-size:1.06rem}
 #apple-panel .actions{flex-wrap:wrap}
 #apple-panel #apple-result{margin-bottom:0}

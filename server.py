@@ -10,17 +10,65 @@ from urllib.parse import parse_qs, urlsplit
 from datetime import date, datetime, time, timezone, timedelta
 from zoneinfo import ZoneInfo
 from http.cookies import SimpleCookie, CookieError
-import secrets, hashlib, hmac, json, sqlite3, threading, time as clock, os, argparse
-from apple import AppleIndex, AppleUnavailable, SPORT_NAMES, apple_id
+import re, secrets, hashlib, hmac, json, sqlite3, threading, time as clock, os, argparse
+from apple import sport_of, AppleIndex, AppleUnavailable, SPORT_NAMES, apple_id
 from feeds import fetch_day, build_event, parse_iso, norm, event_sort, CATEGORIES, SPORTS, sport_event, TOURNAMENTS, slam_name, tournament_day, published_nfl
 
 HERE=Path(__file__).resolve().parent
 STATIC=HERE/"static"
-DEFAULT_APPS=["Sling","DIRECTV","ESPN","Peacock","Netflix","HBO Max","FloBikes"]
-# This household watches FOX through DIRECTV. Channel selections, including
-# explicitly clearing a provider, always take precedence over the default.
-HOUSEHOLD_CHANNEL_DEFAULTS={"FOX":["DIRECTV"]}
-CHANNELS=["ESPN","ESPN2","ESPN+","ESPNU","ABC","FOX","FS1","FS2","CBS","CBS Sports Network","NBC","NBCSN","BTN","Big Ten Network","B1G+","TNT","TBS","truTV","NHL Network","NFL Network","Netflix","Peacock","Golf Channel","Tennis Channel","FloBikes","Max","HBO Max","USA Network","Regional sports network"]
+DEFAULT_APPS=["DIRECTV","ESPN","Peacock","Netflix","HBO Max","FloBikes"]
+
+def game_services(apps):
+    return [name for name in apps if not norm(name).startswith("sling")]
+
+# Sports channels in this household's MySports Original and MyEntertainment
+# packs. These editable defaults do not establish rights to an individual game.
+# https://www.directv.com/genre-packs/mysports/ and /support/article/000115551
+DIRECTV_CHANNELS = ("ABC","CBS","FOX","NBC","ESPN","ESPN2","ESPNU","ESPNEWS",
+    "ACC Network","SEC Network","BTN","CBS Sports Network","FS1","FS2","Golf Channel",
+    "MLB Network","NBA TV","NFL Network","NHL Network","TBS","TNT","truTV","USA Network","CNBC")
+ESPN_STREAMS = ("ESPN+","ESPN Unlimited","SEC Network+","ACC Network Extra","ESPN3")
+HOUSEHOLD_CHANNEL_DEFAULTS = {n:["DIRECTV"] for n in DIRECTV_CHANNELS}
+HOUSEHOLD_CHANNEL_DEFAULTS.update({n:["ESPN"] for n in ESPN_STREAMS})
+CHANNELS = [*HOUSEHOLD_CHANNEL_DEFAULTS,"NBCSN","B1G+","Netflix","Peacock","Tennis Channel",
+            "FloBikes","Max","HBO Max","Regional sports network"]
+CHANNEL_ALIASES = {
+    "bigtennetwork":"BTN","bigten":"BTN","b1gnetwork":"BTN","cbssn":"CBS Sports Network",
+    "secn":"SEC Network","accn":"ACC Network","secn+":"SEC Network+","secnetworkplus":"SEC Network+",
+    "accnx":"ACC Network Extra","espnplus":"ESPN+","usanet":"USA Network","usa":"USA Network",
+    "foxsports1":"FS1","foxsports2":"FS2","golf":"Golf Channel","nhln":"NHL Network",
+    "nfln":"NFL Network","nhlnetworkus":"NHL Network","mlbn":"MLB Network"}
+def channel_name(name):
+    return CHANNEL_ALIASES.get(norm(name),name)
+
+def game_options(event):
+    networks = [channel_name(n) for n in event.get("broadcasts",[])]
+    return dict(event,broadcasts=list(dict.fromkeys(networks)),listedServices=game_services(event.get("listedServices",[])))
+
+def schedule_now(zone):
+    return datetime.now(zone)
+
+FINISHED=re.compile(r"^(?:final(?! round)|finished|full time|completed?|ended|end of game|cancelled|canceled|postponed|abandoned|game over)\b",re.I)
+
+def on_schedule(event,now,apple):
+    """The saved list is a view. Keep the underlying records for guide updates."""
+    today=now.date().isoformat()
+    status=event.get("status","").strip().lower()
+    if event["day"] < today or FINISHED.match(status):
+        return False
+    start=parse_iso(event.get("startUTC"))
+    if not start or start>now:
+        return True  # An unconfirmed start stays visible for that local day.
+    if status in ("delayed","weather delay","rain delay","suspended"):return True
+    records=apple.known(event)
+    match=records[0] if len(records)==1 else None
+    if match and match.get("ended"):return False
+    # A live feed takes precedence over a projected end time in overtime.
+    if status in ("live","in progress","in-progress","halftime","half time","intermission",
+                  "end of period","overtime","shootout","end of quarter","playing"):
+        return True
+    return bool(match and match.get("begins") and match["begins"]<=now.timestamp()<match.get("ends",0))
+
 MAX_REQUEST=100_000
 SESSION_COOKIE="__Host-keithspn"
 REMEMBER_SECONDS=90*86400
@@ -61,6 +109,14 @@ class Store:
         with self.connect() as db:
             db.execute("INSERT INTO preferences VALUES ('channels',?) ON CONFLICT(key) DO UPDATE SET body=excluded.body",
                        (json.dumps(mapping,ensure_ascii=False),))
+    def allow_select(self,enabled=None):
+        with self.connect() as db:
+            if enabled is not None:
+                if type(enabled) is not bool:raise ValueError("Expected a switch")
+                db.execute("INSERT OR REPLACE INTO preferences VALUES ('allow_directv_select',?)",
+                           (json.dumps(enabled),))
+            row=db.execute("SELECT body FROM preferences WHERE key='allow_directv_select'").fetchone()
+            return bool(row and row[0]=="true")
     def refresh_existing(self,events):
         with self.connect() as db:
             for e in events:
@@ -127,17 +183,53 @@ class Companion:
         self.store=Store(db_path);self.token=token;self.postal=postal
         self.zone=ZoneInfo(zone_id);self.demo=demo;self.cache={};self.lock=threading.Lock()
         self.apple=AppleIndex(self.store,self.zone)
+        self.refresh_lock=threading.Lock()
+        self.saved_refresh={}
+        self.refresh_pending=False
         self.listing_url=os.environ.get("SPORTS_DECK_LISTINGS_URL","").strip() or None
         self.listing_token=os.environ.get("SPORTS_DECK_LISTINGS_TOKEN","").strip() or None
+    def refresh_saved(self,events,now):
+        # A phone can stay in My schedule without visiting each sport in Guide.
+        # Refresh started games off the request path, once per sport per 2 minutes.
+        day=now.date()
+        sports={sport_of(e) for e in events if e["day"]==day.isoformat()
+                and (start:=parse_iso(e.get("startUTC"))) and start<=now
+                and not FINISHED.match(e.get("status","").strip())}
+        with self.refresh_lock:
+            if self.refresh_pending:return
+            stamp=clock.monotonic()
+            due=[s for s in sorted(sports) if s and stamp-self.saved_refresh.get(s,-1000)>=120]
+            if not due:return
+            self.refresh_pending=True
+            self.saved_refresh.update(dict.fromkeys(due,stamp))
+        def work():
+            try:
+                for sport in due:
+                    try:self.schedule(day,force=True,sport=sport)
+                    except Exception:print("Could not refresh saved "+sport+" listings",flush=True)
+            finally:
+                with self.refresh_lock:self.refresh_pending=False
+        threading.Thread(target=work,daemon=True).start()
+
     def state(self):
         result=self.store.state()
+        if not self.demo:
+            now=schedule_now(self.zone)
+            self.refresh_saved(result["saved"],now)
+            result["savedIds"]=[e["id"] for e in result["saved"]]
+            result["saved"]=[e for e in result["saved"] if on_schedule(e,now,self.apple)]
+        # Filter old preferences too, without deleting existing channel choices.
+        result["channelAccess"]={channel_name(n):game_services(v) for n,v in result["channelAccess"].items()}
+        result["saved"]=[game_options(e) for e in result["saved"]]
+        result["allowDirectvSelect"]=self.store.allow_select()
         result["sportOptions"]=[{"id":tag,"name":name} for tag,name in SPORT_NAMES.items()]
         result["appleLookupVersion"]=0 if self.demo else 1
         if not self.demo:result["saved"]=self.apple.annotate(result["saved"],warm=True)
         configured={norm(n) for n in result["channelAccess"]}
+        result["channelSuggestions"]=[n for n in CHANNELS if norm(n) not in configured]
         result["channelDefaults"]={n:apps for n,apps in HOUSEHOLD_CHANNEL_DEFAULTS.items() if norm(n) not in configured}
         result.update({"tournaments":[{"tour":t,"name":n,"start":a,"end":b} for t,n,a,b,url in TOURNAMENTS],"timezone":self.zone.key,"postalCode":self.postal,"services":DEFAULT_APPS,
-                       "channelSuggestions":CHANNELS,"demo":self.demo,
+                       "demo":self.demo,
                        "publishedNFL":[] if self.demo else published_nfl(self.zone)})
         return result
     def session_digest(self,session):
@@ -288,7 +380,17 @@ def make_handler(app):
                             if row:
                                 event["appleHint"]=row["appleHint"]
                                 break
-                    return self.send_payload(200,app.apple.resolve(event))
+                    result=app.apple.resolve(event)
+                    # The installed 3.x phone build uses "live" to arm a blind Select.
+                    # Keep the actual live window separate from permission to press it.
+                    result["eventLive"]=result["live"]
+                    result["live"]=result["eventLive"] and app.store.allow_select()
+                    return self.send_payload(200,result)
+                if self.command=="PUT" and path=="/api/auto-select":
+                    body=self.read_json()
+                    if not isinstance(body,dict) or type(body.get("allowed")) is not bool:
+                        raise ValueError("Expected a switch")
+                    return self.send_payload(200,{"allowed":app.store.allow_select(body["allowed"])})
                 if self.command=="GET" and path=="/api/calendar":
                     # Small, local calendar so tournament days can be saved even
                     # when the match or coverage providers are still responding.
@@ -306,7 +408,7 @@ def make_handler(app):
                     if not app.demo:
                         warm="guide" if day==datetime.now(app.zone).date() else False
                         data=dict(data,events=app.apple.annotate(data["events"],warm=warm))
-                    return self.send_payload(200,data)
+                    return self.send_payload(200,dict(data,events=[game_options(e) for e in data["events"]]))
                 if self.command=="POST" and path=="/api/saved":
                     event=validate_event(self.read_json(),app.zone)
                     app.store.save(event)

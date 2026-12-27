@@ -35,13 +35,17 @@ class NFLTests(unittest.TestCase):
             path=str(Path(tmp)/"test.sqlite")
             app=Companion(path,"test")
             app.store.channels({"NBC":["Peacock"]})
-            self.assertEqual(app.state()["channelDefaults"],{"FOX":["DIRECTV"]})
+            defaults=app.state()["channelDefaults"]
+            self.assertEqual(defaults["FOX"],["DIRECTV"])
+            self.assertNotIn("NBC",defaults)
             for services in (["Sling"],["Sling","DIRECTV"],[]):
                 channels={"Fox":services,"NBC":["Peacock"]}
                 app.store.channels(validate_channels(channels))
                 state=Companion(path,"test").state()
-                self.assertEqual(state["channelDefaults"],{})
-                self.assertEqual(state["channelAccess"],channels)
+                self.assertNotIn("FOX",state["channelDefaults"])
+                self.assertNotIn("NBC",state["channelDefaults"])
+                self.assertEqual(state["channelAccess"],{"Fox":[s for s in services if s!="Sling"],"NBC":["Peacock"]})
+                self.assertEqual(app.store.state()["channelAccess"],channels)
 
     def test_outage_keeps_christmas_games_on_local_day_only(self):
         with patch("feeds.download",side_effect=OSError):
@@ -76,7 +80,7 @@ class NFLTests(unittest.TestCase):
             self.assertEqual(rows[0]["listedServices"],["Netflix"])
             self.assertFalse(rows[0]["featured"])
             app.store.save(validate_event(rows[0],ZONE))
-            self.assertEqual(Companion(db,"test").state()["saved"],[rows[0]])
+            self.assertEqual(Companion(db,"test").store.state()["saved"],[rows[0]])
             self.assertEqual(app.state()["channelAccess"],{})
             app.store.remove(game["id"])
             self.assertEqual(app.state()["saved"],[])

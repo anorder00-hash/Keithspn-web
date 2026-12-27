@@ -37,7 +37,7 @@ function confirmedApps(e){
   const networks=new Set(e.broadcasts.flatMap(networkParts).map(networkKey));
   return [...new Set(Object.entries(playbackChannels()).filter(([n])=>networks.has(networkKey(n))).flatMap(([,v])=>v))];
 }
-function isSaved(id){return (state?.saved||[]).some(e=>e.id===id);}
+function isSaved(id){return state?.savedIds?.includes(id) ?? (state?.saved||[]).some(e=>e.id===id);}
 function setNotice(message="",ok=false){$("notice").textContent=message;setHidden($("notice"),!message);$("notice").classList.toggle("ok",ok);}
 async function api(path,method="GET",body,signal){
   const epoch=sessionEpoch,headers={...webHeaders};
@@ -203,6 +203,7 @@ function controls(){
   $("search").placeholder=searchLabel;$("search").setAttribute("aria-label",searchLabel);
   $("date-error").textContent="";setHidden($("date-error"),true);
   $("search").value=f.query;$("confirmed").checked=f.confirmed;$("favorites-only").checked=f.favorite;
+  setHidden($("sort").closest("label"),view==="saved");
   $("sort").value=f.sort;$("division").value=f.division;
   setHidden($("division"),!["collegeBasketball","collegeHockey"].includes(f.cat));
   setHidden($("all-days"),view!=="saved");setHidden($("dates"),f.period==="all");
@@ -313,7 +314,7 @@ function render(){
   const words=f.query.trim().split(/\s+/).map(norm).filter(Boolean);
   const all=live?[...listing.events.values()]:state.saved.filter(inDates);
   const items=all.filter(e=>matches(e,words)).sort(timeSort);
-  const range=f.period==="all"?"All saved dates":f.start===f.end?dayText(f.start):dayText(f.start)+" – "+dayText(f.end);
+  const range=f.period==="all"?"Live & upcoming":f.start===f.end?dayText(f.start):dayText(f.start)+" – "+dayText(f.end);
   $(live?"events-title":"plan-title").textContent=range;
   $(live?"event-count":"saved-count").textContent=items.length+(live?" listed":" saved");
   if(!items.length){
@@ -331,7 +332,7 @@ function render(){
     else if(live&&(listing.failed.length||listing.stopped||[...listing.reports.values()].some(r=>r.issues)))
       empty(host,"No matches in the available listings","Coverage is incomplete. Try Refresh, change the filters or add an event.");
     else if(f.cat==="tennis"&&live)empty(host,"No matching Grand Slam listings","Choose a tournament above or change the dates. Tennis covers only the Australian Open, French Open, Wimbledon and US Open.");
-    else if(!live&&!state.saved.length)empty(host,"No saved events yet","Save a listing in Sports guide or add a future event.");
+    else if(!live&&!state.saved.length)empty(host,"No live or upcoming events saved","Save a listing in Sports guide or add a future event.");
     else empty(host,"No matching events","Try different filters or dates. If you already know the date, use Add event.");
     if(live&&words.length&&(enabled||f.cat!=="all")){
       host.append(btn("Search all sports without filters","secondary more",()=>{
@@ -340,18 +341,19 @@ function render(){
     }
     return;
   }
+  const bySport=live&&f.sort==="sport";
   const groups=new Map(),sportOrder=[...Object.keys(sportName),"other"];
   for(const e of items){
-    const group=f.sort==="sport"?ownSport(e):e.day;
+    const group=bySport?ownSport(e):e.day;
     if(!groups.has(group))groups.set(group,[]);
     groups.get(group).push(e);
   }
   const keys=[...groups.keys()];
-  if(f.sort==="sport")keys.sort((a,b)=>sportOrder.indexOf(a)-sportOrder.indexOf(b));
+  if(bySport)keys.sort((a,b)=>sportOrder.indexOf(a)-sportOrder.indexOf(b));
   for(const group of keys){
     const list=groups.get(group);
-    const name=f.sort==="sport"?sportName[group]||"Other saved events":dayText(group);
-    if(f.sort==="sport"||keys.length>1||f.start!==f.end||f.period==="all"){
+    const name=bySport?sportName[group]||"Other saved events":dayText(group);
+    if(bySport||keys.length>1||f.start!==f.end||f.period==="all"){
       const heading=label(name,"group-title","h3");heading.append(label(String(list.length),"","span"));host.append(heading);
     }
     const startCount=keys.length===1?30:8,limit=expanded.get(group)||startCount;
@@ -445,7 +447,9 @@ async function toggleSave(e){
   try{
     const removing=isSaved(e.id);
     state=removing?await api("/api/saved?id="+encodeURIComponent(e.id),"DELETE"):await api("/api/saved","POST",e);
-    setNotice(removing?"Removed from the shared schedule.":"Saved to My schedule.",true);
+    const visible=state.saved.some(game=>game.id===e.id);
+    setNotice(removing?"Removed from the shared schedule.":visible?"Saved to My schedule.":
+      "Saved. My schedule only shows live and upcoming events.",true);
   }catch(err){setNotice(err.message);}
   finally{working.delete(e.id);render();}
 }
@@ -464,7 +468,26 @@ function renderMini(){
   }
   if(items.length>6)host.append(label("+"+(items.length-6)+" more in My schedule","muted"));
 }
+function playbackSetting(){
+  const enabled=state.allowDirectvSelect===true;
+  $("allow-select").textContent=enabled?"Pause DIRECTV Auto-Select":"Allow DIRECTV Auto-Select";
+  $("select-status").textContent=enabled?
+    "Allowed for this household. Each iPhone still needs Auto-Select enabled in KeithSPN Test.":
+    "Paused for this household. You can open game pages and select a provider yourself.";
+}
+$("allow-select").addEventListener("click",async()=>{
+  const allowed=state.allowDirectvSelect!==true;
+  if(allowed&&!window.confirm("Have you removed or offloaded Sling and checked that DIRECTV is highlighted on each Apple TV? Auto-Select presses the highlighted button and cannot see which app it opens."))return;
+  const button=$("allow-select");button.disabled=true;
+  try{
+    const result=await api("/api/auto-select","PUT",{allowed});
+    state.allowDirectvSelect=result.allowed;
+    playbackSetting();
+  }catch(err){$("select-status").textContent=err.message;}
+  finally{button.disabled=false;}
+});
 function renderChannels(){
+  playbackSetting();
   const host=$("channel-table");host.replaceChildren();
   const all=[...new Set([...state.channelSuggestions,...Object.keys(channelDraft),...extraChannels])];
   const services=[...new Set([...state.services,...Object.values(channelDraft).flat()])];
@@ -481,6 +504,7 @@ function renderChannels(){
     });
     const other=btn("+ Other app","secondary",()=>{
       const nameOfApp=window.prompt("Name of the other streaming app on your Apple TV");
+      if(nameOfApp&&TV.blocked(nameOfApp)){setNotice("Sling is excluded from game buttons.");return;}
       if(nameOfApp?.trim()){channelDraft[name]=[...new Set([...(channelDraft[name]||[]),nameOfApp.trim().slice(0,80)])];renderChannels();}
     });
     wrap.append(other);row.append(wrap);host.append(row);
@@ -569,11 +593,14 @@ $("event-form").addEventListener("submit",async e=>{
       categories:[sport],day:when,startUTC:start,timeKind:start?"start":"unknown",broadcasts:network?[network]:[],listedServices:[],
       sourceName:"Personal entry",sourceURL:"",status:"Saved",featured:$("manual-star").checked};
     syncID++;state=await api("/api/saved","POST",event);$("event-dialog").close();
-    saved={...newFilters(),start:when,end:when};navigate("saved");
+    saved={...newFilters("all"),sort:"date"};navigate("saved");
     setNotice("Saved to My schedule for "+dayText(when)+".",true);
   }catch(err){$("manual-error").textContent=err.message;setHidden($("manual-error"),false);}
   finally{$("manual-submit").disabled=false;}
 });
+window.setInterval(()=>{
+  if(state&&view==="saved"&&document.visibilityState==="visible"&&navigator.onLine&&!document.querySelector("dialog[open]"))syncState();
+},60000);
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&state&&view!=="channels")syncState();});
 $("filter-toggle").addEventListener("click",()=>{
   const on=$("finder").classList.toggle("filter-open");
