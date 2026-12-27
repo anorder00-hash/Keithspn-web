@@ -1,0 +1,334 @@
+"""Household Apple event index. Match schedule facts, never construct an event ID."""
+from __future__ import annotations
+import html, json, re, threading, time, unicodedata
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+from feeds import norm, parse_iso, SPORTS
+
+SPORT_NAMES = {"all":"All sports", "nfl":"NFL", "hockey":"NHL", "collegeFootball":"College football",
+               "collegeBasketball":"College basketball", "collegeHockey":"College hockey",
+               "cycling":"Road cycling", "golf":"Golf", "tennis":"Grand Slam tennis"}
+DIRECTORY = json.loads(Path(__file__).with_name("apple-teams.json").read_text(encoding="utf-8"))
+EVENT = r"umc\.cse\.[a-z0-9]{10,64}"
+TV = re.compile(r"https://tv\.apple\.com/us/sporting-event/([a-zA-Z0-9._~-]{1,240})/(" + EVENT + r")")
+TEAM = re.compile(r"umc\.cst\.[a-z0-9]{10,64}")
+OTHER = re.compile(r"\b(final|postponed|cancelled|canceled|suspended|completed|delayed)\b",re.I)
+
+class AppleUnavailable(Exception):
+    pass
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+def public_page(url):
+    # Destinations are reconstructed from checked IDs. Never forward auth or share queries.
+    parsed=urlsplit(url)
+    if parsed.scheme!="https" or parsed.netloc not in ("sports.apple.com","tv.apple.com"):
+        raise AppleUnavailable()
+    try:
+        req=Request(url,headers={"Accept-Language":"en-US,en;q=0.9","Accept":"text/html",
+                                 "User-Agent":"KeithSPN/3.0 personal sports guide"})
+        with build_opener(NoRedirect()).open(req,timeout=12) as r:
+            data=r.read(4_000_001)
+            if r.status!=200 or len(data)>4_000_000:raise AppleUnavailable()
+            return data.decode("utf-8")
+    except Exception as exc:
+        raise AppleUnavailable() from exc
+
+def apple_id(raw):
+    if not isinstance(raw,str) or len(raw)>4096:return None
+    base=re.split(r"[?#]",raw.strip(),1)[0]
+    m=re.fullmatch("https://sports[.]apple[.]com/event/("+EVENT+")",base)
+    if m:return m[1]
+    m=TV.fullmatch(base)
+    if m and m[1] not in (".",".."):return m[2]
+    return None
+
+def sport_of(e):
+    return next((v for v in e["categories"] if v in SPORTS),"")
+
+def sport_from_apple(r):
+    league=norm(r.get("leagueAbbreviation") or "")
+    name=norm(r.get("leagueName") or "")
+    sport=norm(r.get("sportName") or "")
+    if "nfl" in (league,name):return "nfl"
+    if "nhl" in (league,name):return "hockey"
+    if "tennis" in sport or league in ("atp","wta"):return "tennis"
+    if "golf" in sport or league in ("pga","lpga","pgatour","lpgatour"):return "golf"
+    if "cycling" in sport or "cycling" in name:return "cycling"
+    if not any(x in name+league for x in ("ncaa","college","ncaaf","ncaab","ncaaw","ncaam","cfb","cbb","fbs","fcs")):return None
+    for term,tag in [("basketball","collegeBasketball"),("hockey","collegeHockey"),("football","collegeFootball")]:
+        if term in sport or term in name:return tag
+    return None
+
+def gender(text):
+    n=norm(text)
+    if "women" in n or n.startswith(("ncaaw","wcbb","wbb","wcha")):return "w"
+    if "men" in n or n.startswith(("ncaam","mcbb","mbb")):return "m"
+    return ""
+
+def slug(value):
+    s=unicodedata.normalize("NFKD",value.casefold()).encode("ascii","ignore").decode()
+    return re.sub("[^a-z0-9]+","-",s.replace(".","").replace("'","")).strip("-")[:175]
+
+def parts(e):
+    title=e["title"]
+    tag=sport_of(e)
+    if tag=="tennis":title=title.split(" · ")[-1]
+    if tag.startswith("college") and title.startswith("Wisconsin · "):title=title.replace(" · "," vs. ",1)
+    sides=re.split(r"\s+(?:at|@|vs\.?|versus)\s+",title,flags=re.I)
+    return [re.sub(r"^(?:#\d+|\(\d+\))\s*","",x.strip()) for x in sides] if len(sides)==2 else []
+
+def parse_event(page,event_id):
+    m=re.search(r'<script\b[^>]*\bid="serialized-server-data"[^>]*>(.*?)</script>',page,re.S)
+    if not m:raise AppleUnavailable()
+    try:
+        rows=[v["data"]["eventResource"] for v in json.loads(m[1])["data"]
+              if isinstance(v,dict) and isinstance(v.get("data"),dict) and v["data"].get("eventResource")]
+        if len(rows)!=1:raise AppleUnavailable()
+        r=rows[0]
+        tag=sport_from_apple(r)
+        url=r["url"]
+        if not tag or r["id"]!=event_id or not TV.fullmatch(url) or apple_id(url)!=event_id:
+            raise AppleUnavailable()
+        clock=r["eventTime"]
+        stamp=int(clock["gameKickOffStartTime"])//1000
+        if not 1_000_000_000<stamp<5_000_000_000:raise AppleUnavailable()
+        league=(r.get("leagueAbbreviation") or "")+" "+(r.get("leagueName") or "")
+        sides=[]
+        for c in (r.get("competitors") or [])[:4]:
+            name=c.get("name") or c.get("displayName") or ""
+            if not name:continue
+            names=[name]
+            if tag.startswith("college"):
+                if c.get("shortName"):names.append(c["shortName"])
+                nick=c.get("nickname","")
+                if nick and name.endswith(" "+nick):names.append(name[:-len(nick)-1])
+                if c.get("location"):names.append(c["location"])
+            sides.append({"name":name[:160],"aliases":[norm(n) for n in names if n],
+                          "team":c["id"] if TEAM.fullmatch(c.get("id") or "") else "",
+                          "home":c.get("isHome")})
+        live=clock.get("liveBadgeTime") or {}
+        return dict(id=event_id,url=url,title=r["title"][:300],sport=tag,league=league[:160],
+                    stamp=stamp,teams=sides,gender=gender(league),ended=r.get("finalClockScore") is not None,
+                    begins=int(live.get("startTime") or 0)//1000,ends=int(live.get("endTime") or 0)//1000)
+    except (ValueError,IndexError,KeyError,TypeError,AttributeError,OverflowError) as exc:
+        raise AppleUnavailable() from exc
+
+def matches(e,r,zone):
+    tag=sport_of(e)
+    if r["sport"]!=tag or datetime.fromtimestamp(r["stamp"],zone).date().isoformat()!=e["day"]:return False
+    dt=parse_iso(e.get("startUTC"))
+    if dt and e.get("timeKind")=="start" and abs(dt.timestamp()-r["stamp"])>=60:return False
+    if tag in ("collegeHockey","collegeBasketball"):
+        sex=gender(e["league"])
+        if not sex or r["gender"]!=sex:return False
+    if tag in ("golf","cycling"):
+        # Do not turn a whole tournament or race into a guessed round or stage.
+        if tag=="golf" and ("lpga" in norm(e["league"]))!=("lpga" in norm(r["league"])):return False
+        return bool(norm(e["title"])) and norm(e["title"])==norm(r["title"])
+    if not dt or e.get("timeKind")!="start":return False
+    sides=parts(e)
+    if len(sides)!=2 or len(r["teams"])!=2:return False
+    a,b=map(norm,sides)
+    if not a or not b or a==b:return False
+    if tag=="tennis":
+        tournament=norm(e["title"].split(" · ")[0])
+        if not tournament or tournament not in norm(r["title"]+" "+r["league"]):return False
+    ordered=re.search(r"\s(?:at|@)\s",e["title"],re.I)
+    for left,right in (r["teams"],r["teams"][::-1]):
+        if a in left["aliases"] and b in right["aliases"]:
+            if ordered and (left["home"] is not False or right["home"] is not True):return False
+            return True
+    return False
+
+def urls(page):
+    return list(dict.fromkeys(m[0] for m in TV.finditer(html.unescape(page.replace("\\/","/")))))[:150]
+
+def likely(e,url):
+    label=norm(TV.fullmatch(url)[1])
+    names=parts(e)
+    if names:return all(norm(x) and norm(x) in label for x in names)
+    return label==norm(e["title"])
+
+def team_url(name,key):
+    if not TEAM.fullmatch(key) or not slug(name):raise AppleUnavailable()
+    return "https://tv.apple.com/us/team/"+slug(name)+"/"+key
+
+
+class AppleIndex:
+    """Single household. Persist only checked public event metadata and team IDs."""
+    def __init__(self,store,zone,fetch=public_page):
+        self.store,self.zone,self.fetch=store,zone,fetch
+        self.lock=threading.Lock()
+        self.pages=OrderedDict()
+        self.recent=OrderedDict()
+        self.pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix="apple")
+        self.pending=set()
+        with store.connect() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS apple_events (id TEXT PRIMARY KEY, sport TEXT, stamp INTEGER, checked REAL, body TEXT)")
+            db.execute("CREATE INDEX IF NOT EXISTS apple_by_start ON apple_events(sport,stamp)")
+            db.execute("CREATE TABLE IF NOT EXISTS apple_teams (sport TEXT, name TEXT, team TEXT, title TEXT, PRIMARY KEY(sport,name,team))")
+            db.execute("DELETE FROM apple_events WHERE stamp<?",(time.time()-45*86400,))
+
+    def links(self,url):
+        with self.lock:
+            cached=self.pages.get(url)
+            if cached and time.monotonic()-cached[0]<240:return cached[1]
+        found=urls(self.fetch(url))
+        with self.lock:
+            self.pages[url]=(time.monotonic(),found)
+            if len(self.pages)>180:self.pages.popitem(last=False)
+        return found
+
+    def record(self,key):
+        if not re.fullmatch(EVENT,key):raise AppleUnavailable()
+        with self.store.connect() as db:
+            row=db.execute("SELECT checked,body FROM apple_events WHERE id=?",(key,)).fetchone()
+        if row and time.time()-row[0]<90:return json.loads(row[1])
+        r=parse_event(self.fetch("https://sports.apple.com/event/"+key+"?l=en-us"),key)
+        with self.store.connect() as db:
+            db.execute("INSERT OR REPLACE INTO apple_events VALUES(?,?,?,?,?)",
+                       (key,r["sport"],r["stamp"],time.time(),json.dumps(r)))
+            for t in r["teams"]:
+                if not t["team"]:continue
+                for alias in t["aliases"]:
+                    db.execute("INSERT OR REPLACE INTO apple_teams VALUES(?,?,?,?)",(r["sport"],alias,t["team"],t["name"]))
+        return r
+
+    def learn(self,url):
+        key=apple_id(url)
+        if not key:raise ValueError("Invalid Apple event link")
+        r=self.record(key)
+        with self.lock:self.recent.clear();self.pages.clear()
+        return {"title":r["title"],"sport":r["sport"],"day":datetime.fromtimestamp(r["stamp"],self.zone).date().isoformat()}
+
+    def known(self,e):
+        dt=datetime.fromisoformat(e["day"]).replace(tzinfo=self.zone)
+        with self.store.connect() as db:
+            rows=db.execute("SELECT body FROM apple_events WHERE sport=? AND stamp BETWEEN ? AND ?",
+                            (sport_of(e),dt.timestamp(),dt.timestamp()+90000))
+            return [r for (body,) in rows if matches(e,r:=json.loads(body),self.zone)]
+
+    def team_pages(self,e):
+        tag=sport_of(e)
+        teams=DIRECTORY.get(tag,{})
+        result=[]
+        with self.store.connect() as db:
+            for side in parts(e):
+                k=norm(side)
+                for name,key in teams.items():
+                    if norm(name)==k or (name=="Wisconsin Badgers" and k=="wisconsin"):result.append(team_url(name,key))
+                for name,key in db.execute("SELECT title,team FROM apple_teams WHERE sport=? AND name=? LIMIT 3",(tag,k)):
+                    result.append(team_url(name,key))
+        return list(dict.fromkeys(result))[:4]
+
+    def indexes(self,e):
+        tag=sport_of(e)
+        # Follow a current league listing to its related games, even if neither
+        # team of this particular matchup is known to the household yet.
+        with self.store.connect() as db:
+            roots=[json.loads(x[0])["url"] for x in db.execute(
+                "SELECT body FROM apple_events WHERE sport=? AND stamp>? ORDER BY stamp LIMIT 2",
+                (tag,time.time()-4*3600))]
+            sample=db.execute("SELECT title,team FROM apple_teams WHERE sport=? LIMIT 2",(tag,)).fetchall()
+        yield from roots
+        if not roots:
+            for name,key in (sample or list(DIRECTORY.get(tag,{}).items())[:2]):
+                for link in self.links(team_url(name,key))[:1]:yield link
+        if tag not in ("hockey","nfl"):yield "https://tv.apple.com/us/sports"
+
+    def candidates(self,e):
+        for raw in [e.get("appleHint"),e.get("sourceURL")]:
+            key=apple_id(raw)
+            if key:yield key
+        for page in self.team_pages(e):
+            try:options=self.links(page)
+            except AppleUnavailable:continue
+            for option in options:
+                if likely(e,option):yield apple_id(option)
+        for page in self.indexes(e):
+            try:options=self.links(page)
+            except AppleUnavailable:continue
+            for option in options:
+                if likely(e,option):yield apple_id(option)
+
+    @staticmethod
+    def fingerprint(e):
+        return (e["id"],sport_of(e),e["league"],e["title"],e["day"],e.get("startUTC"),e.get("timeKind"),e.get("appleHint"))
+
+    def find(self,e):
+        tag=sport_of(e)
+        if not tag or (tag not in ("golf","cycling") and (not parts(e) or not e.get("startUTC"))):
+            return None,"details"
+        rows=self.known(e)
+        if len(rows)>1:return None,"ambiguous"
+        if rows:
+            r=self.record(rows[0]["id"])
+            return (r,"ready") if matches(e,r,self.zone) else (None,"changed")
+        seen=set()
+        failed=False
+        for key in self.candidates(e):
+            if not key or key in seen:continue
+            seen.add(key)
+            if len(seen)>5:break
+            try:r=self.record(key)
+            except AppleUnavailable:
+                failed=True
+                continue
+            if matches(e,r,self.zone):return r,"ready"
+        return None,"unavailable" if failed else "missing"
+
+    def resolve(self,e):
+        key=self.fingerprint(e)
+        try:r,state=self.find(e)
+        except AppleUnavailable:r,state=None,"unavailable"
+        with self.lock:
+            self.recent[key]=(time.monotonic(),state,r["url"] if r else None)
+            if len(self.recent)>800:self.recent.popitem(last=False)
+        output={"eventID":e["id"],"day":e["day"],"startUTC":e.get("startUTC"),"title":e["title"],
+                "status":state,"live":False}
+        if r:
+            now=time.time()
+            output.update(appleTVURL=r["url"],appleEventID=r["id"],
+                          live=bool(not r["ended"] and r["begins"] and r["stamp"]<=now
+                                    and r["begins"]<=now<r["ends"] and not OTHER.search(e.get("status",""))))
+        return output
+
+    def annotate(self,events,warm=False):
+        # No Internet access on the schedule path. Never save client-provided
+        # match results. A live launch must re-check the association.
+        out=[]
+        for e in events:
+            item={k:v for k,v in e.items() if k!="appleHint"}
+            f=self.fingerprint(e)
+            with self.lock:
+                when,state,link=self.recent.get(f,(0,None,None))
+                if time.monotonic()-when>300:state=None
+            if state:item["appleStatus"]=state
+            if state=="ready" and link:item["appleTVURL"]=link
+            if (warm is True or (warm=="guide" and (e.get("featured") or e.get("appleHint") or self.team_pages(e)))) and not state and not OTHER.search(e.get("status","")):
+                self.prefetch(e)
+            out.append(item)
+        return out
+
+    def prefetch(self,e):
+        stamp=parse_iso(e.get("startUTC"))
+        if stamp and not -6*3600<=stamp.timestamp()-time.time()<=7*86400:return
+        if not stamp and not e.get("appleHint"):return
+        key=self.fingerprint(e)
+        with self.lock:
+            if key in self.pending or len(self.pending)>=28:return
+            self.pending.add(key)
+        def task():
+            try:self.resolve(e)
+            finally:
+                with self.lock:self.pending.discard(key)
+        self.pool.submit(task)
+

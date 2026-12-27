@@ -74,7 +74,8 @@ function resetLogin(message=""){
   for(const d of document.querySelectorAll("dialog[open]"))d.close();
   setHidden($("app"),true);setHidden($("login"),false);
   $("login-error").textContent=message;
-  $("remember").checked=false;
+  $("apple-input").value="";$("apple-result").textContent="";
+  $("remember").checked=secure&&standalone;
 }
 async function signOut(){
   $("logout").disabled=true;
@@ -111,6 +112,7 @@ async function login(access="",restore=false){
     $("location-label").textContent="ZIP "+state.postalCode+" · "+state.timezone.replaceAll("_"," ");
     $("time-zone").textContent=state.timezone==="America/Phoenix"?"Arizona time":state.timezone;
     setHidden($("demo"),!state.demo);
+    setHidden($("apple-panel"),!state.appleLookupVersion);
     guide=newFilters();saved={...newFilters("all"),sort:"date"};
     const target=location.hash.slice(1);
     navigate(["guide","saved","channels","remote"].includes(target)?target:
@@ -359,6 +361,50 @@ function render(){
     }));
   }
 }
+// Opening a preview in a browser is distinct from controlling the living-room TV.
+function applePreview(e) {
+  const host=label("","apple-preview");
+  function show(url) {
+    if(typeof url!=="string"||!/^https:\/\/tv\.apple\.com\/us\/sporting-event\/[a-zA-Z0-9._~-]{1,240}\/umc\.cse\.[a-z0-9]{10,64}$/.test(url))return false;
+    const a=label("Apple TV · Preview event","apple-ready","a");
+    a.target="_blank";a.rel="noopener noreferrer";a.href=url;
+    a.setAttribute("aria-label","Preview "+e.title+" on Apple TV in a new tab");
+    host.replaceChildren(a);
+    return true;
+  }
+  const cached=state.saved.find(x=>x.id===e.id&&x.day===e.day&&x.title===e.title&&x.startUTC===e.startUTC);
+  if(show(cached?.appleTVURL||e.appleTVURL))return host;
+  const check=btn("Check Apple TV link","clear-link",async()=>{
+    check.disabled=true; check.textContent="Checking Apple TV…";
+    try {
+      const result=await api("/api/apple/resolve","POST",e);
+      if(result.eventID===e.id&&result.title===e.title&&result.day===e.day&&result.status==="ready"&&show(result.appleTVURL)){
+        e.appleTVURL=result.appleTVURL;
+        return;
+      }
+      check.textContent=result.status==="details"?"Awaiting event details":"No verified Apple link · Retry";
+    }catch{check.textContent="Couldn’t check Apple · Retry";}
+    finally{check.disabled=false;}
+  });
+  check.setAttribute("aria-label","Check Apple TV link for "+e.title);
+  host.append(check);
+  return host;
+}
+
+$("apple-form").addEventListener("submit",async ev=>{
+  ev.preventDefault();
+  const box=$("apple-input"),result=$("apple-result"),add=$("apple-add");
+  const url=box.value.trim().split(/[?#]/)[0];
+  add.disabled=true;result.textContent="Checking Apple’s event…";
+  try {
+    const event=await api("/api/apple/import","POST",{url});
+    result.textContent=event.title+" · "+event.day+" added. KeithSPN will look for related listings automatically.";
+    box.value="";
+    await syncState();
+  }catch(error){if(state)result.textContent=error.message;}
+  finally{add.disabled=false;}
+});
+
 function eventCard(e){
   const card=label("","event"+(e.featured?" featured":""));
   const time=label("","time-col");time.append(label(localTime(e),"event-time"),label(dayText(e.day),"event-day"));
@@ -384,6 +430,7 @@ function eventCard(e){
     const a=label("Source","","a");a.href=e.sourceURL;a.target="_blank";a.rel="noopener noreferrer";source.append(a);
   }else source.textContent=e.sourceName;
   info.append(source);
+  if(state.appleLookupVersion)info.append(applePreview(e));
   const saved=isSaved(e.id);
   const button=btn(saved?"✓ Saved":"+ Save","event-action secondary"+(saved?" saved":""),()=>toggleSave(e));
   button.setAttribute("aria-label",(saved?"Remove ":"Save ")+e.title);

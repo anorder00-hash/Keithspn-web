@@ -1141,6 +1141,9 @@ def optional_listings(day, zone, postal, base, token):
                                   [x for x in networks if isinstance(x,str)],str(info.get("sourceName","Additional listings"))[:100],
                                   link,str(info.get("status","Scheduled"))[:80],bool(info.get("featured",False)),
                                   [x for x in apps if isinstance(x,str)],str(info.get("timeKind","start" if dt else "unknown"))))
+        hint=info.get("appleTVURL") or info.get("appleSportsURL")
+        if isinstance(hint,str) and len(hint)<=4096:
+            events[-1]["appleHint"]=re.split(r"[?#]",hint,1)[0]
     return events
 
 def event_sort(event):
@@ -1177,6 +1180,7 @@ def merge_events(events):
             match["featured"]=match["featured"] or e["featured"]
             if not match["startUTC"] and e["startUTC"]:
                 match["startUTC"]=e["startUTC"];match["timeKind"]="start"
+            if e.get("appleHint") and not match.get("appleHint"):match["appleHint"]=e["appleHint"]
             if not match.get("_nhlTeams") and e.get("_nhlTeams"): match["_nhlTeams"]=e["_nhlTeams"]
             if not match.get("_footballTeams") and e.get("_footballTeams"):
                 match["_footballTeams"]=e["_footballTeams"]

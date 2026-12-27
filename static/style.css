@@ -259,3 +259,11 @@ body:has(dialog[open]){overflow:hidden}
  .tile-arrow{display:none}
  .filter-bar .check{font-size:.81rem}
 }
+
+#apple-panel{margin-bottom:1rem}
+#apple-panel summary{cursor:pointer;font-weight:750;font-size:1.06rem}
+#apple-panel .actions{flex-wrap:wrap}
+#apple-panel #apple-result{margin-bottom:0}
+.apple-preview{margin-top:.3rem;font-size:.88rem}
+.apple-preview .clear-link,.apple-preview .apple-ready{display:inline-block;font-weight:650;padding:.4rem 0;font-size:inherit}
+.apple-preview .apple-ready{color:#99e4be;text-underline-offset:3px}

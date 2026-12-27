@@ -11,6 +11,7 @@ from datetime import date, datetime, time, timezone, timedelta
 from zoneinfo import ZoneInfo
 from http.cookies import SimpleCookie, CookieError
 import secrets, hashlib, hmac, json, sqlite3, threading, time as clock, os, argparse
+from apple import AppleIndex, AppleUnavailable, SPORT_NAMES, apple_id
 from feeds import fetch_day, build_event, parse_iso, norm, event_sort, CATEGORIES, SPORTS, sport_event, TOURNAMENTS, slam_name, tournament_day, published_nfl
 
 HERE=Path(__file__).resolve().parent
@@ -37,7 +38,11 @@ class Store:
         with self.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS saved (id TEXT PRIMARY KEY, body TEXT NOT NULL, saved_at TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, body TEXT NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS web_sessions (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS web_sessions (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL, remember INTEGER NOT NULL DEFAULT 0)")
+            if "remember" not in {r[1] for r in db.execute("PRAGMA table_info(web_sessions)")}:
+                db.execute("ALTER TABLE web_sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 0")
+                # Only remembered cookies ever lived longer than a day in v2.
+                db.execute("UPDATE web_sessions SET remember=1 WHERE expires>?",(int(clock.time())+86400,))
     def connect(self):
         return sqlite3.connect(self.path,timeout=10)
     def state(self):
@@ -121,10 +126,14 @@ class Companion:
     def __init__(self,db_path,token,postal="85207",zone_id="America/Phoenix",demo=False):
         self.store=Store(db_path);self.token=token;self.postal=postal
         self.zone=ZoneInfo(zone_id);self.demo=demo;self.cache={};self.lock=threading.Lock()
+        self.apple=AppleIndex(self.store,self.zone)
         self.listing_url=os.environ.get("SPORTS_DECK_LISTINGS_URL","").strip() or None
         self.listing_token=os.environ.get("SPORTS_DECK_LISTINGS_TOKEN","").strip() or None
     def state(self):
         result=self.store.state()
+        result["sportOptions"]=[{"id":tag,"name":name} for tag,name in SPORT_NAMES.items()]
+        result["appleLookupVersion"]=0 if self.demo else 1
+        if not self.demo:result["saved"]=self.apple.annotate(result["saved"],warm=True)
         configured={norm(n) for n in result["channelAccess"]}
         result["channelDefaults"]={n:apps for n,apps in HOUSEHOLD_CHANNEL_DEFAULTS.items() if norm(n) not in configured}
         result.update({"tournaments":[{"tour":t,"name":n,"start":a,"end":b} for t,n,a,b,url in TOURNAMENTS],"timezone":self.zone.key,"postalCode":self.postal,"services":DEFAULT_APPS,
@@ -139,7 +148,7 @@ class Companion:
         now=int(clock.time())
         with self.store.connect() as db:
             db.execute("DELETE FROM web_sessions WHERE expires <= ? OR digest = ?",(now,self.session_digest(prior)))
-            db.execute("INSERT INTO web_sessions VALUES(?,?)",(self.session_digest(value),now+(REMEMBER_SECONDS if remember else 86400)))
+            db.execute("INSERT INTO web_sessions(digest,expires,remember) VALUES(?,?,?)",(self.session_digest(value),now+(REMEMBER_SECONDS if remember else 86400),int(remember)))
         return value
     def end_session(self,value):
         if value:
@@ -150,6 +159,12 @@ class Companion:
         with self.store.connect() as db:
             return db.execute("SELECT 1 FROM web_sessions WHERE digest=? AND expires>?",
                               (self.session_digest(value),int(clock.time()))).fetchone() is not None
+    def renew(self,value):
+        if len(value)!=43:return False
+        now=int(clock.time())
+        with self.store.connect() as db:
+            return db.execute("UPDATE web_sessions SET expires=? WHERE digest=? AND remember=1 AND expires>? AND expires<=?",
+                              (now+REMEMBER_SECONDS,self.session_digest(value),now,now+REMEMBER_SECONDS-86400)).rowcount==1
     def calendar(self,day,sport):
         rows=tournament_day(day,sport)
         if self.demo:
@@ -193,12 +208,12 @@ def make_handler(app):
         def log_message(self,format,*args):
             # Log method/path only; no query, authorization header, request payload, or token.
             print(f"{self.command} {urlsplit(self.path).path}",flush=True)
-        def send_payload(self,status,data,content_type="application/json; charset=utf-8",cookie=None):
+        def send_payload(self,status,data,content_type="application/json; charset=utf-8",cookie=None,renewed=False):
             raw=data if isinstance(data,bytes) else json.dumps(data,ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             if cookie is not None:
                 age=REMEMBER_SECONDS if cookie else 0
-                lifetime=f"Max-Age={age}; " if not cookie or self.headers.get("X-KeithSPN-Remember")=="yes" else ""
+                lifetime=f"Max-Age={age}; " if not cookie or renewed or self.headers.get("X-KeithSPN-Remember")=="yes" else ""
                 self.send_header("Set-Cookie",f"{SESSION_COOKIE}={cookie}; Path=/; {lifetime}HttpOnly; Secure; SameSite=Strict")
             self.send_header("Content-Type",content_type)
             self.send_header("Content-Length",str(len(raw)))
@@ -250,7 +265,30 @@ def make_handler(app):
                     return self.send_payload(200,{"ok":True},cookie=value)
                 if not self.auth():return
                 if self.command=="GET" and path=="/api/state":
-                    return self.send_payload(200,app.state())
+                    cookie=self.session_value() if not self.headers.get("Authorization") and self.web_request() else ""
+                    renew=bool(cookie and app.renew(cookie))
+                    return self.send_payload(200,app.state(),cookie=cookie if renew else None,renewed=renew)
+                if self.command=="POST" and path in ("/api/apple/resolve","/api/apple/import"):
+                    if app.demo:return self.send_payload(400,{"error":"Apple TV requires a live guide."})
+                    payload=self.read_json()
+                    if not isinstance(payload,dict):raise ValueError()
+                    if path=="/api/apple/import":
+                        if not apple_id(payload.get("url")):
+                            return self.send_payload(400,{"error":"Use an Apple Sports event link or a US Apple TV sporting event link."})
+                        try:result=app.apple.learn(payload["url"])
+                        except AppleUnavailable:
+                            return self.send_payload(422,{"error":"Apple did not return a supported sporting event. Check the link and try again."})
+                        return self.send_payload(200,result)
+                    event=validate_event(payload,app.zone)
+                    # A supplemental feed hint is private. Match it back to the original listing.
+                    for tag in ["all"]+event["categories"]:
+                        cached=app.cache.get((event["day"],tag))
+                        if cached:
+                            row=next((e for e in cached[1]["events"] if e["id"]==event["id"] and e.get("appleHint")),None)
+                            if row:
+                                event["appleHint"]=row["appleHint"]
+                                break
+                    return self.send_payload(200,app.apple.resolve(event))
                 if self.command=="GET" and path=="/api/calendar":
                     # Small, local calendar so tournament days can be saved even
                     # when the match or coverage providers are still responding.
@@ -264,7 +302,11 @@ def make_handler(app):
                 if self.command=="GET" and path=="/api/schedule":
                     day=date.fromisoformat(params.get("day",[datetime.now(app.zone).date().isoformat()])[0])
                     if abs((day-datetime.now(app.zone).date()).days)>370:raise ValueError("Date outside supported range")
-                    return self.send_payload(200,app.schedule(day,params.get("refresh",["0"])[0]=="1",params.get("sport",["all"])[0]))
+                    data=app.schedule(day,params.get("refresh",["0"])[0]=="1",params.get("sport",["all"])[0])
+                    if not app.demo:
+                        warm="guide" if day==datetime.now(app.zone).date() else False
+                        data=dict(data,events=app.apple.annotate(data["events"],warm=warm))
+                    return self.send_payload(200,data)
                 if self.command=="POST" and path=="/api/saved":
                     event=validate_event(self.read_json(),app.zone)
                     app.store.save(event)
