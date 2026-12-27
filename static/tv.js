@@ -196,6 +196,7 @@ const TV=(()=>{
     function add(name,fromChannel){
       const id=serviceKey(name);
       if(!id||blocked(name)||choices.has(id))return;
+      if(event.playback&&!event.playback.available.some(n=>serviceKey(n)===id))return;
       const app=entries.find(e=>!e.control&&serviceKey(e.name)===id);
       if(app&&key(app.shortcut).includes("sling"))return;
       choices.set(id,{name:app?.name||name,app,fromChannel});
@@ -240,6 +241,7 @@ const TV=(()=>{
     }));
   }
   function watch(event,confirmed){
+    if(event.playback?.kind==="blocked")return elem("span","Unavailable","muted");
     const choices=providersFor(event,confirmed);
     if(choices.length===1){
       const choice=choices[0];

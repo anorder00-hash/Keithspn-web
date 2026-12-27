@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, quote
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from feeds import norm, parse_iso, SPORTS
+from feeds import norm, parse_iso, ALL_SPORTS as SPORTS
 
 SPORT_NAMES = {"all":"All sports", "nfl":"NFL", "hockey":"NHL", "collegeFootball":"College football",
                "collegeBasketball":"College basketball", "collegeHockey":"College hockey",
@@ -56,6 +56,10 @@ def sport_from_apple(r):
     league=norm(r.get("leagueAbbreviation") or "")
     name=norm(r.get("leagueName") or "")
     sport=norm(r.get("sportName") or "")
+    for key, labels in [("nba",("nba","nationalbasketballassociation")), ("wnba",("wnba","womensnationalbasketballassociation")),
+                        ("mlb",("mlb","majorleaguebaseball")), ("mls",("mls","majorleaguesoccer")),
+                        ("epl",("epl","premierleague","englishpremierleague"))]:
+        if name in labels or league in labels:return key
     if "nfl" in (league,name):return "nfl"
     if "nhl" in (league,name):return "hockey"
     if "tennis" in sport or league in ("atp","wta"):return "tennis"
@@ -274,6 +278,9 @@ class AppleIndex:
     def indexes(self,e):
         tag=sport_of(e)
         scope=team_scope(tag,e["league"])
+        if tag in ("nba","wnba","mlb","mls","epl") and not self.team_pages(e):
+            for side in parts(e)[:1]:
+                yield "https://tv.apple.com/us/search?term="+quote(side,safe="")
         if tag in ("golf","tennis","cycling"):
             # Search per tournament, not once per player or round. Only event
             # IDs from Apple may be considered; never launch a search page.

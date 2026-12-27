@@ -11,6 +11,7 @@ from datetime import date, datetime, time, timezone, timedelta
 from zoneinfo import ZoneInfo
 from http.cookies import SimpleCookie, CookieError
 import re, secrets, hashlib, hmac, json, sqlite3, threading, time as clock, os, argparse
+import control, feeds, apple
 from broadcast import provider
 from link_scan import LinkScan, ENDED
 from apple import sport_of, AppleIndex, AppleUnavailable, SPORT_NAMES, apple_id
@@ -89,6 +90,8 @@ MAX_REQUEST=100_000
 SESSION_COOKIE="__Host-keithspn"
 REMEMBER_SECONDS=90*86400
 PUBLIC_FILES={
+    "admin.html":"text/html; charset=utf-8","admin.css":"text/css; charset=utf-8",
+    "admin.js":"application/javascript; charset=utf-8",
     "index.html":"text/html; charset=utf-8", "style.css":"text/css; charset=utf-8",
     "app.js":"application/javascript; charset=utf-8","tv.js":"application/javascript; charset=utf-8",
     "sw.js":"application/javascript; charset=utf-8", "manifest.webmanifest":"application/manifest+json",
@@ -206,7 +209,45 @@ class Companion:
         # The scanner runs independently. A guide or phone request never waits
         # for link discovery or trusts a URL stored by a client.
         rows=self.apple.annotate(events)
-        return self.scan.annotate(rows) if self.scan else rows
+        if self.scan:self.scan.annotate(rows)
+        return self.personalize(rows)
+
+    def personalize(self,rows):
+        edition=self.control.live
+        if not edition:return rows
+        now=datetime.now(self.zone)
+        return [control.apply_policy(e,edition[1],now) for e in rows]
+
+    def preview_day(self,day,prefs,sport="all"):
+        if self.demo:
+            data=demo_schedule(day,self.zone)
+            for kind in ("tennis","golf"):data["events"].extend(self.calendar(day,kind))
+        else:
+            data=fetch_day(day,self.zone,self.postal,self.listing_url,self.listing_token,sport=sport,settings=prefs)
+        rows=[e for e in data["events"] if sport_of(e) in prefs["sports"] and sport in ("all",sport_of(e))]
+        if prefs.get("feed"):
+            try:
+                added=[e for e in control.hosted_schedule(prefs,self.zone) if e["day"]==day.isoformat() and sport in ("all",sport_of(e))]
+                rows=feeds.merge_events(rows+added)
+                data["sources"].append({"name":"Online schedule","state":"ok","count":len(added)})
+            except (control.Invalid,ValueError,OSError):
+                data["sources"].append({"name":"Online schedule","state":"error","count":0})
+        if prefs["csv"]:
+            added=[e for e in control.read_schedule(prefs,self.zone) if e["day"]==day.isoformat() and sport in ("all",sport_of(e))]
+            data["sources"].append({"name":"Imported schedule","state":"ok","count":len(added)})
+            rows=feeds.merge_events(rows+added)
+        return dict(data,events=rows,demo=self.demo)
+
+    def allowed_game(self,event):
+        # Refresh the authoritative route before opening a provider's installed app.
+        try:
+            raw,url,_,_=self.control.game(event["id"])
+            if control.identity(raw)!=control.identity(event):return None
+            # Never let a stale automatic result authorize a launch. Admin
+            # overrides have their own event identity and confirmation check.
+            if provider(url) and (not self.scan or self.scan.verified_provider(raw)!=url):return None
+            return self.control.plan(raw,self.control.live[1],url,datetime.now(self.zone))
+        except control.Invalid:return None
 
     def __init__(self,db_path,token,postal="85207",zone_id="America/Phoenix",demo=False):
         self.store=Store(db_path);self.token=token;self.postal=postal
@@ -219,6 +260,9 @@ class Companion:
         self.refresh_pending=False
         self.listing_url=os.environ.get("SPORTS_DECK_LISTINGS_URL","").strip() or None
         self.listing_token=os.environ.get("SPORTS_DECK_LISTINGS_TOKEN","").strip() or None
+        self.control=control.Control(self,HOUSEHOLD_CHANNEL_DEFAULTS,
+            lambda:{channel_name(n):game_services(v) for n,v in self.store.state()["channelAccess"].items()})
+
     def refresh_saved(self,events,now):
         # A phone can stay in My schedule without visiting each sport in Guide.
         # Refresh started games off the request path, once per sport per 2 minutes.
@@ -257,12 +301,23 @@ class Companion:
         result["appleLookupVersion"]=0 if self.demo else 1
         if not self.demo:result["saved"]=self.annotate(result["saved"])
         if self.scan:result["linkScan"]=self.scan.report()
+        if self.control.live and self.demo:result["saved"]=self.personalize(result["saved"])
         configured={norm(n) for n in result["channelAccess"]}
         result["channelSuggestions"]=[n for n in CHANNELS if norm(n) not in configured]
         result["channelDefaults"]={n:apps for n,apps in HOUSEHOLD_CHANNEL_DEFAULTS.items() if norm(n) not in configured}
         result.update({"tournaments":[{"tour":t,"name":n,"start":a,"end":b} for t,n,a,b,url in TOURNAMENTS],"timezone":self.zone.key,"postalCode":self.postal,"services":DEFAULT_APPS,
                        "demo":self.demo,
                        "publishedNFL":[] if self.demo else published_nfl(self.zone)})
+        if self.control.live:
+            rev,p=self.control.live
+            result["clientSettings"]={k:p[k] for k in control.PRESENTATION} | {"revision":rev,"providers":p["providers"]}
+            result["allowDirectvSelect"]=p["select"]
+            result["sportOptions"]=[{"id":"all","name":"All sports"}]+[{"id":k,"name":v} for k,v in control.named_sports(p).items()]
+            result["services"]=p["providers"]
+            result["channelDefaults"]={}
+            result["channelAccess"]={n:[s for s in p["providers"] if s in apps] for n,apps in p["channels"].items()}
+            result["channelSuggestions"]=[]
+            result["publishedNFL"]=self.personalize(result["publishedNFL"]) if "nfl" in p["sports"] else []
         return result
     def session_digest(self,session):
         # A household key change invalidates old sessions. Only digests go to disk.
@@ -298,12 +353,15 @@ class Companion:
     def schedule(self,day,force=False,sport="all",background=False):
         # A slow feed for a future day must not block today's schedule.
         with self.day_locks[day.toordinal()%len(self.day_locks)]:
-            if sport!="all" and sport not in SPORTS: raise ValueError("Unsupported sport")
+            edition=self.control.live
+            if sport!="all" and sport not in (edition[1]["sports"] if edition else SPORTS):raise ValueError("Unsupported sport")
             key=(day.isoformat(),sport)
             with self.lock:old=self.cache.get(key)
             if old and clock.monotonic()-old[0] < (30 if force else 600):
                 return old[1]
-            if self.demo:
+            if edition:
+                data=self.preview_day(day,edition[1],sport)
+            elif self.demo:
                 data=demo_schedule(day,self.zone)
                 for kind in ("tennis","golf"):
                     data["events"].extend(self.calendar(day,kind))
@@ -314,21 +372,23 @@ class Companion:
             else:
                 data=fetch_day(day,self.zone,self.postal,self.listing_url,self.listing_token,sport=sport)
                 data["demo"]=False
-            self.store.refresh_existing(data["events"])
-            if self.scan and not background:
-                self.scan.ingest(data["events"],full_day=day if sport=="all" else None,
-                                 problems=sum(row["state"]!="ok" for row in data["sources"]))
-            with self.lock:
-                # A refreshed whole day supersedes earlier category snapshots.
-                if sport=="all":
-                    for k in list(self.cache):
-                        if k[0]==key[0]:self.cache.pop(k,None)
-                elif force:self.cache.pop((key[0],"all"),None)
-                self.cache[key]=(clock.monotonic(),data)
-                if len(self.cache)>40:
-                    oldest=min(self.cache,key=lambda k:self.cache[k][0])
-                    self.cache.pop(oldest,None)
-            return data
+            with self.control.lock:
+                if edition is not self.control.live:raise ValueError("Refresh the updated guide")
+                self.store.refresh_existing(data["events"])
+                if self.scan and not background:
+                    self.scan.ingest(data["events"],full_day=day if sport=="all" else None,
+                                     problems=sum(row["state"]!="ok" for row in data["sources"]))
+                with self.lock:
+                    # A refreshed whole day supersedes earlier category snapshots.
+                    if sport=="all":
+                        for k in list(self.cache):
+                            if k[0]==key[0]:self.cache.pop(k,None)
+                    elif force:self.cache.pop((key[0],"all"),None)
+                    self.cache[key]=(clock.monotonic(),data)
+                    if len(self.cache)>40:
+                        oldest=min(self.cache,key=lambda k:self.cache[k][0])
+                        self.cache.pop(oldest,None)
+                return data
 
 def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
@@ -336,9 +396,12 @@ def make_handler(app):
         def log_message(self,format,*args):
             # Log method/path only; no query, authorization header, request payload, or token.
             print(f"{self.command} {urlsplit(self.path).path}",flush=True)
-        def send_payload(self,status,data,content_type="application/json; charset=utf-8",cookie=None,renewed=False):
+        def send_payload(self,status,data,content_type="application/json; charset=utf-8",cookie=None,renewed=False,admin=None):
             raw=data if isinstance(data,bytes) else json.dumps(data,ensure_ascii=False).encode("utf-8")
             self.send_response(status)
+            if admin is not None:
+                ttl=control.LIFETIME if admin else 0
+                self.send_header("Set-Cookie",f"{control.ADMIN_COOKIE}={admin}; Max-Age={ttl}; Path=/; HttpOnly; Secure; SameSite=Strict")
             if cookie is not None:
                 age=REMEMBER_SECONDS if cookie else 0
                 lifetime=f"Max-Age={age}; " if not cookie or renewed or self.headers.get("X-KeithSPN-Remember")=="yes" else ""
@@ -370,18 +433,21 @@ def make_handler(app):
             return False
         def read_json(self):
             length=int(self.headers.get("Content-Length","0"))
-            if not 0<length<=MAX_REQUEST: raise ValueError("Invalid request size")
+            if not 0<length<=(control.MAX_BODY if self.path.startswith("/api/admin/") else MAX_REQUEST): raise ValueError("Invalid request size")
             return json.loads(self.rfile.read(length))
         def route(self):
             url=urlsplit(self.path); path=url.path; params=parse_qs(url.query)
             try:
                 filename="index.html" if path=="/" else path[1:]
+                if path in ("/admin","/admin/"):filename="admin.html"
                 if self.command=="GET" and filename in PUBLIC_FILES:
                     return self.send_payload(200,(STATIC/filename).read_bytes(),PUBLIC_FILES[filename])
                 if self.command=="GET" and path=="/health":
                     return self.send_payload(200,{"status":"ok","linkScanRunning":bool(app.scan and app.scan.running)})
                 if not path.startswith("/api/"):
                     return self.send_payload(404,{"error":"Not found"})
+                if path.startswith("/api/admin/"):
+                    return app.control.route(self,path[len("/api/admin/"):])
                 if path=="/api/session" and self.command in ("POST","DELETE"):
                     if not self.web_request():
                         return self.send_payload(403,{"error":"Use the KeithSPN website."})
@@ -392,6 +458,21 @@ def make_handler(app):
                     value=app.new_session(self.session_value(),self.headers.get("X-KeithSPN-Remember")=="yes")
                     return self.send_payload(200,{"ok":True},cookie=value)
                 if not self.auth():return
+                edition=app.control.live
+                prefs=edition[1] if edition else None
+                if self.command=="POST" and path=="/api/device":
+                    if not self.headers.get("Authorization"):return self.send_payload(403,{"error":"Use the phone app."})
+                    return self.send_payload(200,app.control.phone(self.read_json()))
+                if prefs and path in ("/api/channels","/api/auto-select","/api/apple/import"):
+                    return self.send_payload(403,{"error":"Manage these settings in KeithSPN Admin."})
+                if self.command=="POST" and path=="/api/app/resolve":
+                    event=validate_event(self.read_json(),app.zone)
+                    row=app.allowed_game(event) if prefs and not app.demo else None
+                    plan=(row or {}).get("playback",{})
+                    name=plan.get("preferred")
+                    if plan.get("kind")=="provider":name=row["providerName"]
+                    if not name or name not in control.SERVICES or plan["kind"]=="blocked":raise ValueError()
+                    return self.send_payload(200,{k:row.get(k) for k in ("id","day","title","league","startUTC")} | {"name":name})
                 if self.command=="GET" and path=="/api/link-scan":
                     if not app.scan:return self.send_payload(200,{"active":False})
                     start=end=None
@@ -407,13 +488,17 @@ def make_handler(app):
                 if self.command=="POST" and path=="/api/provider/resolve":
                     if not app.scan or app.demo:raise ValueError()
                     event=validate_event(self.read_json(),app.zone)
-                    link=app.scan.verified_provider(event)
+                    if prefs:
+                        selected=app.allowed_game(event)
+                        link=selected.get("providerURL") if selected else None
+                    else:link=app.scan.verified_provider(event)
                     return self.send_payload(200,{"eventID":event["id"],"title":event["title"],
                         "league":event["league"],"startUTC":event["startUTC"],"day":event["day"],
                         "providerName":provider(link),"providerURL":link})
                 if self.command=="POST" and path=="/api/big-ten/resolve":
                     event=validate_event(self.read_json(),app.zone)
                     if app.demo or "collegeHockey" not in event["categories"] or not big_ten_event(event):raise ValueError("Expected a B1G+ event")
+                    if prefs and ("B1G+" not in prefs["providers"] or control.active_override(event,prefs)):raise ValueError()
                     try:stream=app.scan.catalog.big_ten(event) if app.scan else lookup_big_ten(event,app.zone)
                     except (OSError,ValueError):stream=None
                     if app.scan:app.scan.remember(event,stream,"ready" if stream else "app")
@@ -441,13 +526,25 @@ def make_handler(app):
                             if row:
                                 event["appleHint"]=row["appleHint"]
                                 break
+                    manual=control.active_override(event,prefs) if prefs else None
+                    if prefs and event["id"] in prefs["links"] and not manual:raise ValueError()
+                    if manual:
+                        if not apple_id(manual["url"]):raise ValueError()
+                        event["appleHint"]=manual["url"]
                     result=app.apple.resolve(event)
+                    if manual and result.get("appleTVURL")!=manual["url"]:raise ValueError()
+                    if app.control.live is not edition:raise ValueError()
                     if app.scan and not (sport_of(event)=="collegeHockey" and big_ten_event(event)):
                         app.scan.remember(event,result.get("appleTVURL"),result["status"])
                     # The installed 3.x phone build uses "live" to arm a blind Select.
                     # Keep the actual live window separate from permission to press it.
                     result["eventLive"]=result["live"]
-                    result["live"]=result["eventLive"] and app.store.allow_select()
+                    if prefs:
+                        active=app.allowed_game(event) if result["eventLive"] and prefs["select"] else None
+                        result["live"]=bool(active and not manual and active["playback"]["directOnly"]
+                                            and active.get("appleTVURL")==result.get("appleTVURL"))
+                        result["delay"]=prefs["delay"]
+                    else:result["live"]=result["eventLive"] and app.store.allow_select()
                     return self.send_payload(200,result)
                 if self.command=="PUT" and path=="/api/auto-select":
                     body=self.read_json()
@@ -470,6 +567,8 @@ def make_handler(app):
                     data=app.schedule(day,params.get("refresh",["0"])[0]=="1",params.get("sport",["all"])[0])
                     rows=[game_options(e) for e in data["events"]]
                     if not app.demo:rows=app.annotate(rows)
+                    elif prefs:rows=app.personalize(rows)
+                    if prefs and prefs["favoritesFirst"]:rows.sort(key=lambda e:not e["featured"])
                     return self.send_payload(200,dict(data,events=rows))
                 if self.command=="POST" and path=="/api/saved":
                     event=validate_event(self.read_json(),app.zone)
@@ -485,7 +584,8 @@ def make_handler(app):
                     app.store.channels(validate_channels(self.read_json()))
                     return self.send_payload(200,app.state())
                 return self.send_payload(404,{"error":"Not found"})
-            except (ValueError,KeyError,TypeError,json.JSONDecodeError):
+            except control.Invalid as e:return self.send_payload(e.status,{"error":e.message})
+            except (ValueError,KeyError,TypeError,json.JSONDecodeError,CookieError):
                 return self.send_payload(400,{"error":"Invalid request or event details."})
             except Exception as e:
                 print("Request failed:",type(e).__name__,flush=True)

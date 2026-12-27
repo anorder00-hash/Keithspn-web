@@ -19,7 +19,18 @@ ROAD_CALENDARS = {
 ZONE = ZoneInfo("America/Phoenix")
 SPORTS = {"nfl", "collegeFootball", "hockey", "collegeBasketball", "collegeHockey", "cycling", "golf", "tennis"}
 # Keep the legacy Wisconsin tag for older saved entries and source reconciliation.
-CATEGORIES = SPORTS | {"wisconsin"}
+EXTRAS = {
+    "nba": ("NBA", "basketball/nba"),
+    "wnba": ("WNBA", "basketball/wnba"),
+    "mlb": ("MLB", "baseball/mlb"),
+    "mls": ("MLS", "soccer/usa.1"),
+    "epl": ("Premier League", "soccer/eng.1"),
+}
+ALL_SPORTS = SPORTS | set(EXTRAS) | {"custom"}
+CATEGORIES = ALL_SPORTS | {"wisconsin"}
+SOURCES = ("ESPN", "Wisconsin Athletics", "NHL official schedule", "CBS Sports", "FBSchedules",
+           "NFL.com", "The Inner Ring", "The Racing Draft", "FloBikes", "NBC Sports",
+           "Sports Media Watch", "Golf major dates", "Grand Slam dates", "Supplemental broadcast listings")
 _PUBLIC_CACHE = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _CACHE_LIMIT = 48_000_000
@@ -1250,47 +1261,54 @@ def merge_events(events):
         event.pop("_footballTeams",None);event.pop("_nhlTeams",None)
     return sorted(result,key=event_sort)
 
-def fetch_day(day,zone=ZONE,postal="85207",listing_url=None,listing_token=None,sport="all"):
-    if sport!="all" and sport not in SPORTS: raise ValueError("Unsupported sport")
+def fetch_day(day,zone=ZONE,postal="85207",listing_url=None,listing_token=None,sport="all",settings=None):
+    if sport!="all" and sport not in ALL_SPORTS: raise ValueError("Unsupported sport")
+    settings = settings or {}
+    selected = set(settings.get("sports", SPORTS))
     tasks=[]
-    if sport in ("all","nfl"):
+    def enabled(*tags):
+        return any(t in selected and sport in ("all", t) for t in tags)
+    for tag,(league,path) in EXTRAS.items():
+        if enabled(tag):
+            tasks.append(("ESPN "+league, lambda a=league,b=tag,c=path: espn(day,zone,a,b,c)))
+    if enabled("nfl"):
         tasks.append(("ESPN NFL",lambda: espn(day,zone,"NFL","nfl","football/nfl")))
         published=[row for row in published_nfl(zone) if row["day"]==day.isoformat()]
         if published:tasks.append(("NFL.com Christmas schedule",lambda: published))
-    if sport in ("all","collegeFootball"):
+    if enabled("collegeFootball"):
         tasks.extend([
             ("ESPN college football (FBS)", lambda: espn(day,zone,"College football","collegeFootball","football/college-football",80)),
             ("ESPN college football (FCS)", lambda: espn(day,zone,"College football","collegeFootball","football/college-football",81)),
             ("ESPN college football (unfiltered)", lambda: espn(day,zone,"College football","collegeFootball","football/college-football")),
             ("CBS Sports college football",lambda: cbs_football(day,zone))])
         if day.month in (12,1):tasks.append(("FBSchedules bowl schedule",lambda: fbs_bowls(day,zone)))
-    if sport in ("all","hockey"):
+    if enabled("hockey"):
         tasks.extend([
             ("ESPN NHL", lambda: espn(day,zone,"NHL","hockey","hockey/nhl")),
             ("NHL official schedule",lambda: nhl_schedule(day,zone)),
             ("CBS Sports NHL",lambda: cbs_nhl(day,zone))])
-    if sport in ("all","collegeBasketball","collegeHockey","collegeFootball"):
+    if enabled("collegeBasketball","collegeHockey","collegeFootball"):
         tasks.append(("Wisconsin Athletics",lambda: parse_uw(download(UW_URL),day,zone)))
-    if sport in ("all","collegeBasketball"):
+    if enabled("collegeBasketball"):
         tasks.extend([
             ("ESPN men’s college basketball", lambda: espn(day,zone,"Men’s college basketball","collegeBasketball","basketball/mens-college-basketball",50)),
             ("ESPN women’s college basketball", lambda: espn(day,zone,"Women’s college basketball","collegeBasketball","basketball/womens-college-basketball",50))])
-    if sport in ("all","collegeHockey"):
+    if enabled("collegeHockey"):
         tasks.extend([
             ("ESPN men’s college hockey", lambda: espn(day,zone,"Men’s college hockey","collegeHockey","hockey/mens-college-hockey")),
             ("ESPN women’s college hockey", lambda: espn(day,zone,"Women’s college hockey","collegeHockey","hockey/womens-college-hockey"))])
-    if sport in ("all","cycling"):
+    if enabled("cycling"):
         tasks.extend([
             ("The Inner Ring pro road calendar",lambda: road_calendar(day,zone,True)),
             ("The Racing Draft (US cycling rights)",lambda: racing_draft(day,zone,True)),
             ("Sports Media Watch (cycling airtimes)",lambda: smw_cycling(day,zone)),
             ("FloBikes (airtimes, US cross-check)",lambda: flo_watch(day,zone))])
         if day.month in (6,7,8):tasks.append(("NBC Sports (Tour de France airtimes)",lambda: nbc_tour(day,zone)))
-    if sport in ("all","golf"):
+    if enabled("golf"):
         tasks.extend([("Golf major dates",lambda:tournament_day(day,"golf")),
                       ("ESPN PGA Tour",lambda:golf_feed(day,"pga")),
                       ("ESPN LPGA Tour",lambda:golf_feed(day,"lpga"))])
-    if sport in ("all","tennis"):
+    if enabled("tennis"):
         tasks.append(("Grand Slam dates",lambda:tournament_day(day,"tennis")))
         # In the published 2027 season, skip tour requests outside the Slam
         # windows. Include lead-in dates for qualifying and Arizona offsets.
@@ -1300,6 +1318,8 @@ def fetch_day(day,zone=ZONE,postal="85207",listing_url=None,listing_token=None,s
             tasks.extend([("ESPN Grand Slams (ATP)",lambda:tennis_feed(day,zone,"atp")),
                           ("ESPN Grand Slams (WTA)",lambda:tennis_feed(day,zone,"wta"))])
     if listing_url:tasks.append(("Supplemental broadcast listings",lambda:optional_listings(day,zone,postal,listing_url,listing_token)))
+    excluded=settings.get("exclude", [])
+    tasks=[(name,fn) for name,fn in tasks if not any(name.startswith(x) for x in excluded)]
     reports=[];events=[]
     with ThreadPoolExecutor(max_workers=18) as pool:
         futs={pool.submit(fn):label for label,fn in tasks}
@@ -1308,7 +1328,7 @@ def fetch_day(day,zone=ZONE,postal="85207",listing_url=None,listing_token=None,s
             try:
                 batch=future.result()
                 failures=getattr(batch,"failures",())
-                rows=[sport_event(e) for e in batch]
+                rows=[sport_event(e) for e in batch if selected.intersection(e["categories"])]
                 if sport!="all": rows=[e for e in rows if sport in e["categories"]]
                 events.extend(rows)
                 report={"name":label,"state":"partial" if failures else "ok","count":sum(not e.get("_roadNeighbor") for e in rows)}

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e1118">
+<meta name="robots" content="noindex,nofollow">
+<title>KeithSPN · Admin</title>
+<link href="/icon-192.png" rel="icon">
+<link href="/admin.css" rel="stylesheet">
+<script src="/admin.js" defer></script>
+</head>
+<body>
+<div id="login">
+  <form id="gate" class="box">
+    <img src="/wordmark.webp" alt="KeithSPN" class="brand">
+    <div class="kicker">Household admin</div><h1 id="welcome">Checking access…</h1>
+    <p id="intro">Only the owner can change the shared guide.</p>
+    <div id="claim" hidden>
+      <label>One-time setup code<input id="code" type="password" autocomplete="off" maxlength="100"></label>
+      <label>Household access key<input id="house" type="password" autocomplete="off"></label>
+    </div>
+    <label><span id="passTitle">Admin password</span><input id="pass" type="password" required minlength="12" maxlength="200" autocomplete="current-password"></label>
+    <label id="again" hidden>Confirm new password<input type="password" id="confirmPass" autocomplete="new-password"></label>
+    <div id="loginIssue" role="alert"></div><button id="enter" class="primary" disabled>Sign in</button>
+    <a href="/#guide">← Back to the guide</a>
+  </form>
+</div>
+<div id="shell" hidden>
+  <header>
+    <div class="headinner"><div class="brandline"><img src="/wordmark.webp" alt="KeithSPN" class="brand"><b>Admin</b></div>
+      <span id="edition"></span><a href="/#guide" target="_blank" rel="noopener">Open guide</a><button id="out" class="flat">Sign out</button></div>
+  </header>
+  <div class="layout">
+    <nav aria-label="Admin">
+      <button data-tab="overview">Overview</button>
+      <button data-tab="games">Test a game</button>
+      <button data-tab="devices">Diagnostics</button>
+      <div class="divider"></div>
+      <button data-tab="lineup">Sports &amp; teams</button>
+      <button data-tab="access">TV services</button>
+      <button data-tab="sources">Schedules</button>
+      <button data-tab="display">Phone settings</button>
+      <button data-tab="history">History &amp; access</button>
+      <p class="footnote">KeithSPN 4.0</p>
+    </nav>
+    <main>
+      <div class="pagehead"><div><div id="subtitle" class="kicker"></div><h1 id="title" tabindex="-1"></h1></div><button id="refresh">Refresh</button></div>
+      <section id="overview">
+        <div class="between"><span id="range"></span><b class="status" id="running"></b></div>
+        <div class="metrics">
+          <div class="box"><span>Event links</span><strong id="ready">—</strong></div>
+          <div class="box"><span>Retrying</span><strong id="missing">—</strong></div>
+          <div class="box"><span>In line</span><strong id="pending">—</strong></div>
+          <div class="box"><span>Listings</span><strong id="total">—</strong></div>
+        </div>
+        <div class="columns">
+          <div class="box"><div class="between"><h2>Coverage by sport</h2><button id="seeGames" class="flat">Test a game →</button></div>
+            <div id="sportsCoverage"></div><p class="hint">Each bar shows event links found out of total listings. Opening an app alone doesn’t count.</p>
+          </div>
+          <div class="stack">
+            <div class="box">
+              <h2>Favorite teams</h2><div id="favoriteGames"></div>
+              <button id="editTeams" class="flat">Manage favorites →</button>
+            </div>
+            <div class="box">
+              <h2>Schedule checks</h2><p id="coverageDates"></p><p id="coverageWarning" class="hint"></p>
+              <label>Retry missing links<select id="retryScope"></select></label>
+              <button id="retryAll">Queue another check</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="games" hidden>
+        <p>Compare your draft with the published guide. Simulations never control the TV.</p>
+        <div class="filters">
+          <label>Date<input type="date" id="day"></label><label>Sport<select id="kind"></select></label>
+          <label class="grow">Team or event<input type="search" placeholder="Search games" id="query"></label>
+          <label>Show<select id="which"><option value="all">All games</option><option value="favorites">Favorites</option><option value="missing">Missing links</option><option value="ready">Links found</option></select></label>
+        </div>
+        <div class="between"><span id="gamesCount" role="status"></span><div class="row">
+          <button id="scanned">Use scanned games</button><button id="testSources">Test draft feeds</button></div></div>
+        <details id="results" hidden><summary>Feed test results</summary><div id="feedResults"></div></details>
+        <div class="columns lab">
+          <div id="fixtures" class="box list" aria-label="Games"></div>
+          <div class="box" id="selection"><p>Choose a game to simulate playback.</p></div>
+        </div>
+        <details class="box"><summary>Game link changes</summary><div id="overrides"></div></details>
+      </section>
+      <section id="lineup" hidden>
+        <div class="box">
+          <h2>Favorite teams &amp; events</h2>
+          <p>These get a star and an earlier link check. Use a team name or a phrase like Tour de France.</p>
+          <div id="teamPills" class="tags"></div>
+          <form id="addTeam" class="row"><label class="grow">New favorite<input id="teamName" maxlength="80" required placeholder="Green Bay Packers"></label><button>Add favorite</button></form>
+          <label class="toggle"><input type="checkbox" id="favoritesFirst">Show favorites first in Today, keeping My schedule chronological</label>
+        </div>
+        <div class="box"><h2>Sports in the guide</h2><p>Choose the tabs to show and scan. Your saved games stay in My schedule.</p><div id="sports" class="checks"></div></div>
+        <div class="box"><h2>Add a league</h2><p>Each league adds an ESPN schedule and a new tab. Check its listings in Test a game.</p><div id="extras" class="checks"></div>
+          <label>Custom sport name<input id="label" maxlength="32" placeholder="Other sports"></label>
+          <p class="hint">Enable the custom tab above, name it and import games under Schedules.</p>
+        </div>
+        <details class="box"><summary>Teach the scanner a team</summary>
+          <p>Missing a team? One Apple Sports link can help find other games. This checks the event with Apple and retries missing links for that sport immediately. It leaves your draft alone.</p>
+          <form id="teach" class="row"><label class="grow">Apple Sports or Apple TV event link<input id="teamLink" type="url" required maxlength="4096" placeholder="https://sports.apple.com/event/…"></label><button>Check and learn</button></form>
+          <p id="learned" role="status"></p>
+        </details>
+      </section>
+      <section id="access" hidden>
+        <div class="columns">
+          <div class="box"><h2>Streaming services</h2><p>Check the apps you use. Put your preferred service first. Game buttons always exclude Sling.</p><div id="providers"></div>
+            <p class="hint">These settings control KeithSPN’s choices. Apple controls the highlighted service on Apple TV. Local restrictions and blackouts can still apply.</p>
+          </div>
+          <div class="box"><h2>Channel access</h2><p>Match each channel to the services that carry it in your package.</p>
+            <label>Channel<select id="channel"></select></label><div id="channelApps"></div>
+            <form class="row" id="newChannel"><label class="grow">Add a channel<input id="network" maxlength="80" required placeholder="Channel name"></label><button>Add</button></form>
+            <p class="hint">Use B1G+ for Big Ten Plus streams. BTN is a separate channel.</p>
+          </div>
+        </div>
+      </section>
+      <section id="sources" hidden>
+        <div class="box"><h2>Schedule sources</h2><p>Enabled sources run for the sports you’ve selected. Test a date before you publish.</p><div id="feeds" class="checks"></div><button id="tryFeeds">Test draft feeds →</button></div>
+        <div class="box"><h2>Add a schedule</h2><p>Import a CSV file or enter listings here. Use local 24-hour time and one of your enabled sport names. The file replaces your previous imported schedule when published.</p>
+          <label>Optional recurring CSV address<input id="feed" type="url" maxlength="512" placeholder="https://raw.githubusercontent.com/owner/repo/main/schedule.csv"></label>
+          <p class="hint">Use a public GitHub CSV with the same headings as the template. Keep private data and access keys out of public files. KeithSPN reads the file again during schedule checks.</p>
+          <label>Choose CSV<input type="file" id="upload" accept=".csv,text/csv"></label>
+          <label>Schedule data<textarea rows="6" id="csv" spellcheck="false" placeholder="date,time,sport,title,channel"></textarea></label>
+          <button id="example">Get CSV template</button>
+          <p class="hint">Up to 400 events and 70 KB.</p>
+        </div>
+      </section>
+      <section id="display" hidden>
+        <div class="columns">
+          <div class="stack">
+            <div class="box"><h2>Appearance</h2>
+              <label>Start on<select id="home"><option value="today">Today</option><option value="saved">My schedule</option></select></label>
+              <label>Button color<select id="accent"><option value="red">KeithSPN red</option><option value="blue">Blue</option><option value="green">Green</option></select></label>
+              <label class="toggle"><input type="checkbox" id="largeText">Larger game titles and times</label>
+            </div>
+            <div class="box"><h2>DIRECTV Auto-Select</h2>
+              <label class="toggle"><input id="select" type="checkbox">Allow on opted-in phones</label>
+              <label>Countdown in seconds<input id="delay" type="number" step="1" min="3" max="12"></label>
+              <p class="hint">Only for eligible live DIRECTV games. The iPhone must also opt in. Only enable it if DIRECTV is reliably highlighted. A press selects whatever is highlighted. Provider links and remote tests never press Select.</p>
+            </div>
+          </div>
+          <div class="box mock"><div class="kicker">Phone preview · Example</div>
+            <div class="phone"><img src="/wordmark.webp" alt="KeithSPN"><h2 id="sampleTab"></h2>
+              <div id="exampleGame"><span>★ Wisconsin Badgers</span><strong>6:30 PM</strong><h3>Michigan State at Wisconsin</h3><p>College hockey · BTN</p><b>Open on TV</b></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="devices" hidden>
+        <div class="box"><h2>Phone diagnostics</h2>
+          <p>On the iPhone, open Game day → ••• → Share diagnostics. While sharing is on, the phone sends a random device label, settings version and status codes. Messages expire after seven days.</p>
+          <div id="phones"></div><p class="hint">To try a published event, open Test a game and request a phone test. Your dad can accept or dismiss it. Only he can confirm what played.</p>
+        </div>
+        <div class="box"><div class="between"><h2>Recent activity</h2><button id="erase">Clear activity</button></div><div id="reports"></div></div>
+      </section>
+      <section id="history" hidden>
+        <div class="box"><h2>Published versions</h2><p>Restore a version into your draft. The guide changes only when you publish again.</p><div id="editions"></div></div>
+        <form class="box" id="passwordForm"><h2>Change admin password</h2>
+          <label>Current password<input type="password" id="old" autocomplete="current-password" required></label>
+          <label>New password<input type="password" id="new" minlength="12" maxlength="200" autocomplete="new-password" required></label>
+          <button>Change password &amp; sign out</button>
+        </form>
+      </section>
+    </main>
+  </div>
+  <footer><div class="bottom"><span id="draftStatus"></span><button id="discard" class="flat">Discard</button><button id="save">Save draft</button><button id="publish" class="primary">Review &amp; publish</button></div></footer>
+</div>
+<div role="status" id="notice" hidden></div>
+<dialog id="review"><h2>Publish to the household?</h2>
+  <p>These changes will appear when the website and phone next sync.</p><div id="changes"></div>
+  <label class="toggle" id="safety"><input id="ack" type="checkbox">I’ve checked that DIRECTV is highlighted and Sling is unavailable on the TV.</label>
+  <div class="row"><button id="back">Back</button><button class="primary" id="commit">Publish changes</button></div>
+</dialog>
+</body></html>

@@ -283,3 +283,7 @@ body:has(dialog[open]){overflow:hidden}
 #link-panel th{font-size:.84rem;color:var(--muted)}
 #link-panel th:first-child,#link-panel td:first-child{text-align:left}
 @media(max-width:500px){.scan-counts>div{font-size:.79rem;padding:.6rem .44rem}.scan-counts b{font-size:1.25rem}#link-panel table{font-size:.83rem}#link-panel th{font-size:.73rem}}
+
+html[data-accent="blue"] .primary{background:#2557ab}
+html[data-accent="green"] .primary{background:#06735b}
+html.large-guide .event-name,html.large-guide .event-time{font-size:1.36rem}

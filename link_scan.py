@@ -37,7 +37,7 @@ def payload(event):
     # an incoming preview URL. Apple still verifies every candidate.
     entry = {k: event.get(k) for k in ("id", "day", "league", "title", "startUTC",
                                       "timeKind", "categories", "broadcasts")}
-    for k in ("schoolNames", "listedServices", "stageStream"):
+    for k in ("schoolNames", "listedServices", "stageStream","status"):
         if event.get(k):
             entry[k] = event[k]
     hint = apple_id(event.get("appleHint")) or apple_id(event.get("sourceURL"))
@@ -70,6 +70,33 @@ def interval(event, now, priority, ready):
             if until > 0:
                 wait = min(wait, max(60, until))
     return wait
+
+
+def discover(event, index, catalog, settings=None):
+    """The dashboard and background queue share the same decision rules."""
+    preferred=None
+    if settings:
+        from control import channel_services
+        choices=channel_services(event,settings)
+        preferred=choices[0] if choices else None
+    if is_big_ten(event):
+        if settings and "B1G+" not in settings["providers"]:return None,"disabled"
+        url=catalog.big_ten(event)
+        return (url,"ready") if url else (None,"app")
+    candidate=None
+    if preferred in ("ESPN","B1G+","Peacock","FloBikes","NBC"):
+        candidate=catalog.find(event)
+        if candidate and provider(candidate)==preferred:return candidate,"ready"
+    try:
+        record,status=index.find(event)
+    except AppleUnavailable:
+        record,status=None,"unavailable"
+    if record:
+        return (None,"ended") if record.get("ended") else (record["url"],"ready")
+    if status not in ("ambiguous","changed"):
+        url=candidate or catalog.find(event)
+        if url and (not settings or provider(url) in settings["providers"]):return url,"ready"
+    return None,status
 
 
 class LinkScan:
@@ -138,6 +165,11 @@ class LinkScan:
         with self.store.connect() as db:
             for raw in rows:
                 e = self.app.game_options(sport_event(raw))
+                if self.app.control.live:
+                    from control import is_favorite
+                    settings=self.app.control.live[1]
+                    if sport_of(e) not in settings["sports"]:continue
+                    e["featured"]=is_favorite(e,settings)
                 if not first.isoformat() <= e["day"] <= last.isoformat() or not sport_of(e):
                     continue
                 if not eligible(e, now):
@@ -152,8 +184,10 @@ class LinkScan:
                     INSERT INTO link_jobs VALUES(?,?,?,?,?,?,?,'pending',NULL,0,0)
                     ON CONFLICT(id) DO UPDATE SET
                         day=excluded.day, sport=excluded.sport, start=excluded.start,
-                        favorite=excluded.favorite, signature=excluded.signature,
-                        event=excluded.event, status='pending', url=NULL, checked=0, due=0
+                        favorite=excluded.favorite, signature=excluded.signature, event=excluded.event,
+                        status=CASE WHEN link_jobs.signature=excluded.signature THEN link_jobs.status ELSE 'pending' END,
+                        url=CASE WHEN link_jobs.signature=excluded.signature THEN link_jobs.url END,
+                        checked=CASE WHEN link_jobs.signature=excluded.signature THEN link_jobs.checked ELSE 0 END, due=0
                     WHERE ?=0 AND (link_jobs.signature<>excluded.signature
                          OR link_jobs.event<>excluded.event OR link_jobs.favorite<>excluded.favorite)
                 """, (e["id"], e["day"], sport_of(e), e.get("startUTC"),
@@ -173,6 +207,7 @@ class LinkScan:
     def collect_one(self):
         first, last = self.window()
         now = self.now().timestamp()
+        edition=self.app.control.live
         if getattr(self, "seed_day", None) != first:
             self.seed_saved()
             self.seed_day = first
@@ -204,7 +239,9 @@ class LinkScan:
             return True
         # Also cover a day served from the guide's short-lived memory cache.
         problems = sum(s["state"] != "ok" for s in data["sources"])
-        self.ingest(data["events"], full_day=day, problems=problems)
+        with self.app.control.lock:
+            if edition is self.app.control.live:
+                self.ingest(data["events"], full_day=day, problems=problems)
         return True
 
     def _take(self):
@@ -235,27 +272,15 @@ class LinkScan:
             event = json.loads(raw)
             url = None
             try:
-                if is_big_ten(event):
-                    url = self.catalog.big_ten(event)
-                    status = "ready" if url else "app"
-                else:
-                    try:
-                        record, status = self.app.apple.find(event)
-                    except AppleUnavailable:
-                        record, status = None, "unavailable"
-                    if record and not record.get("ended"):
-                        url = record["url"]
-                    elif record:
-                        status = "ended"
-                    elif status not in ("ambiguous","changed"):
-                        url = self.catalog.find(event)
-                        if url:status = "ready"
+                edition=self.app.control.live
+                url,status=discover(event,self.app.apple,self.catalog,edition[1] if edition else None)
             except (AppleUnavailable, OSError, ValueError):
                 status = "unavailable"
             except Exception as exc:
                 LOG.warning("Event lookup will retry (%s)", type(exc).__name__)
                 status = "unavailable"
             now = self.now()
+            if edition is not self.app.control.live:return True
             due = now.timestamp() + interval(event, now, priority, bool(url))
             with self.store.connect() as db:
                 # If the event changed, or someone checked manually during this
@@ -284,7 +309,7 @@ class LinkScan:
 
     def remember(self, event, url, status):
         # Manual checks are still authoritative and still perform live validation.
-        if not url and self.verified_provider(event):return
+        if self.verified_provider(event) and not provider(url):return
         when = self.now()
         with self.store.connect() as db:
             db.execute("""UPDATE link_jobs SET url=?,status=?,checked=?,due=?
@@ -326,10 +351,36 @@ class LinkScan:
         window = (today.isoformat(), end.isoformat())
         result = dict(active=self.running, start=window[0], end=window[1], days=DAYS_AHEAD+1,
                       sports={k:dict(total=0,ready=0,checked=0) for k in SPORT_NAMES if k!="all"})
+        live=self.app.control.live
+        if live:
+            from control import named_sports
+            result["revision"]=live[0]
+            result["sports"]={k:dict(total=0,ready=0,checked=0) for k in named_sports(live[1])}
         with self.store.connect() as db:
             result["scanned"], result["partial"], result["lastFeed"] = db.execute(
                 """SELECT count(*),coalesce(sum(problems>0),0),max(checked)
                    FROM link_days WHERE day BETWEEN ? AND ?""", window).fetchone()
+            if live:
+                if first and last:result["links"]=[]
+                p=live[1]
+                for key,sport,raw,checked,url,sig in db.execute(
+                    "SELECT id,sport,event,checked,url,signature FROM link_jobs WHERE day BETWEEN ? AND ?",window):
+                    if sport not in result["sports"]:continue
+                    entry=p["links"].get(key)
+                    if entry and entry["signature"]==sig:
+                        url=entry["url"]
+                        checked=1
+                    if url and provider(url) and provider(url) not in p["providers"]:url=None
+                    count=result["sports"][sport]
+                    count["total"]+=1
+                    count["checked"]+=int(bool(checked))
+                    count["ready"]+=int(bool(url))
+                    if first and last and url:
+                        e=json.loads(raw)
+                        if first<=e["day"]<=last:
+                            result["links"].append({k:e.get(k) for k in ("id","league","title","day","startUTC","timeKind")}
+                                                   | {"sport":sport,"url":url,"provider":provider(url)})
+                return result
             for sport, total, ready, checked in db.execute("""
                     SELECT sport,count(*),sum(url IS NOT NULL),sum(checked>0)
                     FROM link_jobs WHERE day BETWEEN ? AND ? GROUP BY sport""", window):

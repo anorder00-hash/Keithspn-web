@@ -34,6 +34,7 @@ function playbackChannels(){
   return {...state?.channelDefaults,...state?.channelAccess};
 }
 function confirmedApps(e){
+  if(e.playback)return e.playback.kind==="blocked"?[]:e.playback.available;
   const networks=new Set(e.broadcasts.flatMap(networkParts).map(networkKey));
   return [...new Set(Object.entries(playbackChannels()).filter(([n])=>networks.has(networkKey(n))).flatMap(([,v])=>v))];
 }
@@ -108,7 +109,7 @@ async function login(access="",restore=false){
       throw error;
     });
     if(!secure){try{sessionStorage.setItem("keithspn-access",key);}catch{}}
-    state=incoming;$("access").value="";
+    state=incoming;configure();$("access").value="";
     setHidden($("login"),true);setHidden($("app"),false);setHidden($("offline"),true);
     $("location-label").textContent="ZIP "+state.postalCode+" · "+state.timezone.replaceAll("_"," ");
     $("time-zone").textContent=state.timezone==="America/Phoenix"?"Arizona time":state.timezone;
@@ -117,16 +118,46 @@ async function login(access="",restore=false){
     guide=newFilters();saved={...newFilters("all"),sort:"date"};
     const target=location.hash.slice(1);
     navigate(["guide","saved","channels","remote"].includes(target)?target:
-      (standalone&&state.saved.some(e=>e.day>=formatDay())?"saved":"guide"));
+      (state.clientSettings?.home==="saved"||(!state.clientSettings&&standalone&&state.saved.some(e=>e.day>=formatDay()))?"saved":"guide"));
   }catch(err){
     resetLogin(restore&&err.message==="Enter your household access key."?"":!navigator.onLine?"":err.message);
     if(!navigator.onLine)setHidden($("offline"),false);
   }finally{signingIn=false;$("enter").disabled=false;}
 }
+function configure(){
+  const settings=state.clientSettings;
+  if(!settings)return;
+  document.documentElement.dataset.accent=settings.accent;
+  document.documentElement.classList.toggle("large-guide",settings.largeText);
+  categories.splice(0,categories.length,...state.sportOptions.map(s=>[s.id,s.name]));
+  Object.assign(sportName,Object.fromEntries(categories));
+  $("categories").replaceChildren();
+  const picker=$("manual-category");
+  for(const option of [...picker.options]){
+    option.disabled=!categories.some(([id])=>id===option.value.split("-")[0]);
+  }
+  for(const [id,name] of categories){
+    if(id==="all"||["collegeHockey","collegeBasketball"].includes(id))continue;
+    const existing=[...picker.options].find(o=>o.value===id);
+    if(existing)existing.text=name;else picker.add(new Option(name,id));
+  }
+  for(const f of [guide,saved])if(f&&!categories.some(([id])=>id===f.cat))f.cat="all";
+  setHidden($("apple-panel"),true);
+}
 async function syncState(){
   if(!state||working.size)return;
   const seq=++syncID;
-  try{const data=await api("/api/state");if(seq===syncID&&state){state=data;render();}}
+  try{const data=await api("/api/state");if(seq===syncID&&state){
+    const changed=data.clientSettings?.revision!==state.clientSettings?.revision;
+    state=data;
+    if(changed){
+      configure();
+      if(view==="guide"){fetchGuide();return;}
+      listing=null;
+      if(view==="channels"){channelDraft=structuredClone(playbackChannels());renderChannels();}
+    }
+    render();
+  }}
   catch(err){if(state)setNotice(err.message);}
 }
 function covers(f){
@@ -314,7 +345,8 @@ function render(){
   if(live){renderMini();if(!listing)return;renderCoverage();}
   const words=f.query.trim().split(/\s+/).map(norm).filter(Boolean);
   const all=live?[...listing.events.values()]:state.saved.filter(inDates);
-  const items=all.filter(e=>matches(e,words)).sort(timeSort);
+  const items=all.filter(e=>matches(e,words)).sort((a,b)=>
+    (live&&state.clientSettings?.favoritesFirst?Number(b.featured)-Number(a.featured):0)||timeSort(a,b));
   const range=f.period==="all"?"Live & upcoming":f.start===f.end?dayText(f.start):dayText(f.start)+" – "+dayText(f.end);
   $(live?"events-title":"plan-title").textContent=range;
   $(live?"event-count":"saved-count").textContent=items.length+(live?" listed":" saved");
@@ -368,6 +400,7 @@ function render(){
 function applePreview(e) {
   const host=label("","apple-preview");
   host.eventRow=e;
+  if(e.playback?.kind==="blocked"){host.textContent="Playback unavailable";return host;}
   const direct=providerLink(e);
   if(direct){
     const a=label(e.providerName+" · Open event page","apple-ready","a");
@@ -375,6 +408,7 @@ function applePreview(e) {
     host.append(a);return host;
   }
   if(e.categories.includes("collegeHockey")&&e.broadcasts.some(n=>networkKey(n)==="b1g+")){
+    if(state.clientSettings&&!state.clientSettings.providers.includes("B1G+")){host.textContent="B1G+ is off";return host;}
     const display=url=>{
       if(typeof url!=="string"||!/^(?:https:\/\/www\.bigtenplus\.com\/en-int\/livestream\/[a-z0-9-]{1,200}\/[0-9]{1,15})$/.test(url))return false;
       const link=label("B1G+ · Open event page","apple-ready","a");
@@ -411,7 +445,7 @@ function applePreview(e) {
     host.replaceChildren(a);
     return true;
   }
-  const cached=state.saved.find(x=>x.id===e.id&&x.day===e.day&&x.title===e.title&&x.startUTC===e.startUTC);
+  const cached=state.clientSettings?null:state.saved.find(x=>x.id===e.id&&x.day===e.day&&x.title===e.title&&x.startUTC===e.startUTC);
   if(show(cached?.appleTVURL||e.appleTVURL))return host;
   const check=btn("Check Apple TV link","clear-link",async()=>{
     check.disabled=true; check.textContent="Checking Apple TV…";
@@ -548,6 +582,7 @@ async function refreshLinks(){
   try{
     const data=await api("/api/link-scan"+(shown?"?from="+shown.start+"&to="+shown.end:""));
     if(!state)return;
+    if((data.revision||0)!==(state.clientSettings?.revision||0)){await syncState();return;}
     state.linkScan=data;
     if(view==="channels")renderScan(data);
     if(!shown||listing!==shown||view!=="guide"||!data.links)return;
@@ -595,13 +630,16 @@ function renderChannels(){
   renderScan(state.linkScan);
   playbackSetting();
   const host=$("channel-table");host.replaceChildren();
+  const managed=!!state.clientSettings;
+  $("managed").textContent=managed?" · Version "+state.clientSettings.revision+" · Manage channel access and playback in Admin.":"";
+  for(const element of [$("save-channels"),$("allow-select"),$("add-channel").closest(".actions")])setHidden(element,managed);
   const all=[...new Set([...state.channelSuggestions,...Object.keys(channelDraft),...extraChannels])];
   const services=[...new Set([...state.services,...Object.values(channelDraft).flat()])];
   all.forEach(name=>{
     const row=label("","channel-row");row.append(label(name,"channel-name"));
     const wrap=label("","options");
     services.forEach(service=>{
-      const input=document.createElement("input");input.type="checkbox";input.checked=(channelDraft[name]||[]).includes(service);
+      const input=document.createElement("input");input.type="checkbox";input.disabled=managed;input.checked=(channelDraft[name]||[]).includes(service);
       const text=label(service,"","label");text.prepend(input);
       input.addEventListener("change",()=>{
         const set=new Set(channelDraft[name]||[]);input.checked?set.add(service):set.delete(service);
@@ -665,6 +703,7 @@ function manualKind(){
 $("manual-category").addEventListener("change",manualKind);
 $("manual").addEventListener("click",()=>{
   $("event-form").reset();setHidden($("manual-error"),true);
+  if($("manual-category").selectedOptions[0]?.disabled)$("manual-category").value=[...$("manual-category").options].find(o=>!o.disabled)?.value||"";
   const f=filters,when=f.period==="all"?formatDay():f.start;
   $("manual-day").value=when;
   if(f.cat!=="all")$("manual-category").value=f.cat+(["collegeBasketball","collegeHockey"].includes(f.cat)?(f.division==="women"?"-women":"-men"):"");
