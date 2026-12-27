@@ -78,21 +78,22 @@ def gender(text):
 def team_scope(sport,league):
     return sport+":"+gender(league) if sport in ("collegeBasketball","collegeHockey") else sport
 
-COURT_NAMES={
+ALTERNATE_TEAM_NAMES={
+    "collegeFootball":(("Army Black Knights","Army West Point Black Knights"),),
     "collegeBasketball:w":(("LSU Tigers","LSU Lady Tigers"),),
     "collegeBasketball:m":(("Cleary University Cougars","Cleary Cougars"),
                            ("McDaniel Green Terror","McDaniel College Green Terror")),
 }
 def team_names(e,side):
     name=norm(side)
-    for pair in COURT_NAMES.get(team_scope(sport_of(e),e["league"]),()):
+    for pair in ALTERNATE_TEAM_NAMES.get(team_scope(sport_of(e),e["league"]),()):
         aliases={norm(x) for x in pair}
         if name in aliases:return aliases
     return {name}
 
 def slug(value):
     s=unicodedata.normalize("NFKD",value.casefold()).encode("ascii","ignore").decode()
-    return re.sub("[^a-z0-9]+","-",s.replace(".","").replace("'","")).strip("-")[:175]
+    return re.sub("[^a-z0-9]+","-",s.replace(".","").replace("'","").replace("&","")).strip("-")[:175]
 
 def parts(e):
     title=e["title"]
@@ -200,7 +201,13 @@ class AppleIndex:
         with self.lock:
             cached=self.pages.get(url)
             if cached and time.monotonic()-cached[0]<240:return cached[1]
-        found=urls(self.fetch(url))
+        page=self.fetch(url)
+        if url.startswith("https://tv.apple.com/ca/team/"):
+            # Use Canadian listings only to discover a candidate ID. record()
+            # still requires the US event resource and its canonical US URL.
+            page=page.replace("\\/","/").replace("https://tv.apple.com/ca/sporting-event/",
+                                               "https://tv.apple.com/us/sporting-event/")
+        found=urls(page)
         with self.lock:
             self.pages[url]=(time.monotonic(),found)
             if len(self.pages)>180:self.pages.popitem(last=False)
@@ -295,11 +302,18 @@ class AppleIndex:
         for raw in [e.get("appleHint"),e.get("sourceURL")]:
             key=apple_id(raw)
             if key:yield key
-        for page in self.team_pages(e):
+        teams=self.team_pages(e)
+        for page in teams:
             try:options=self.links(page)
             except AppleUnavailable:continue
             for option in options:
                 if likely(e,option):yield apple_id(option)
+        if sport_of(e)=="hockey":
+            for page in teams:
+                try:options=self.links(page.replace("/us/team/","/ca/team/",1))
+                except AppleUnavailable:continue
+                for option in options:
+                    if likely(e,option):yield apple_id(option)
         for page in self.indexes(e):
             try:options=self.links(page)
             except AppleUnavailable:continue

@@ -53,6 +53,42 @@ class Tests(unittest.TestCase):
             self.assertTrue(men and women and set(men).isdisjoint(women))
             app.apple.pool.shutdown()
 
+    def test_nhl_supplementary_listing_requires_matching_us_record(self):
+        ca=URL.replace("/us/","/ca/")
+        self.assertIsNone(apple_id(ca))
+        for event_page,expected in [(page(),"ready"),(page(eventTime={"gameKickOffStartTime":(STAMP+3600)*1000}),"missing"),
+                                    (page(url=ca),"unavailable")]:
+            with tempfile.TemporaryDirectory() as folder:
+                app=Companion(folder+"/db","key")
+                def fetch(url):
+                    if "/ca/team/" in url:return ca
+                    if url==SHARE+"?l=en-us":return event_page
+                    return ""
+                app.apple.fetch=fetch
+                result=app.apple.resolve(game())
+                self.assertEqual(result["status"],expected)
+                self.assertEqual(result.get("appleTVURL"),URL if expected=="ready" else None)
+                app.apple.pool.shutdown()
+
+    def test_army_football_alias_keeps_time_and_sport_checks(self):
+        event=dict(game(),categories=["collegeFootball"],league="College football",
+                   title="Army Black Knights at Virginia Tech Hokies")
+        raw=page(sportName="Football",leagueName="College Football",leagueAbbreviation="cfb",
+                 competitors=[{"name":"Army West Point Black Knights","isHome":False},
+                              {"name":"Virginia Tech Hokies","isHome":True}])
+        record=parse_event(raw,GAME)
+        link="https://tv.apple.com/us/sporting-event/army-west-point-black-knights-vs-virginia-tech-hokies/"+GAME
+        self.assertTrue(likely(event,link))
+        self.assertTrue(matches(event,record,ZONE))
+        self.assertFalse(matches(event,dict(record,stamp=STAMP+3600),ZONE))
+        self.assertFalse(likely(dict(event,categories=["collegeBasketball"],league="Men’s college basketball"),link))
+
+    def test_team_page_slug_keeps_am_together(self):
+        from apple import slug
+        self.assertEqual(slug("Texas A&M Aggies"),"texas-am-aggies")
+        self.assertEqual(slug("East Texas A&M Lions"),"east-texas-am-lions")
+        self.assertEqual(slug("Texas A&M-Corpus Christi Islanders"),"texas-am-corpus-christi-islanders")
+
     def test_ids_and_domains(self):
         self.assertEqual(apple_id(SHARE+"?tz=MST&c=private"),GAME)
         self.assertEqual(apple_id(URL),GAME)

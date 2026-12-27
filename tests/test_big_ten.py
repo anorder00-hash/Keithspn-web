@@ -23,6 +23,20 @@ def espn():
     return dict({k:v for k,v in uw().items() if k!="bigTenURL"},id="espn:1",
                 title="Northern Michigan Wildcats at Wisconsin Badgers",sourceName="ESPN scoreboard",broadcasts=[])
 
+class NetworkCoverage(unittest.TestCase):
+    def test_official_hockey_networks_are_fixture_specific(self):
+        from server import game_options
+        for key,day,title,channel in [
+            ("womens-college-hockey:401903768","08","Wisconsin Badgers at St. Thomas-Minnesota Tommies","B1G+"),
+            ("womens-college-hockey:401903769","09","Wisconsin Badgers at St. Thomas-Minnesota Tommies","B1G+"),
+            ("mens-college-hockey:401923198","09","Michigan State Spartans at Wisconsin Badgers","BTN")]:
+            event=dict(espn(),id="espn:hockey/"+key,day="2027-01-"+day,title=title)
+            self.assertEqual(game_options(event)["broadcasts"],[channel])
+            self.assertEqual(game_options(dict(event,broadcasts=["ESPN"]))["broadcasts"],["ESPN"])
+            for changes in [dict(day="2027-01-11"),dict(id="other"),dict(title="Other"),dict(categories=["nfl"])]:
+                self.assertEqual(game_options(dict(event,**changes))["broadcasts"],[])
+            self.assertNotIn("bigTenURL",game_options(event))
+
 class Streams(unittest.TestCase):
     def test_links_stay_in_their_row(self):
         self.assertEqual(uw()["bigTenURL"],LINK)

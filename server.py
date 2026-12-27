@@ -42,8 +42,21 @@ CHANNEL_ALIASES = {
 def channel_name(name):
     return CHANNEL_ALIASES.get(norm(name),name)
 
+# Official game-specific gaps in the Dec 27 guide. Apply only to the
+# matching fixture when the feed has no network. Never generate an event URL.
+# https://tommiesports.com/sports/whockey/schedule/2026-27
+# https://uwbadgers.com/sports/mens-ice-hockey/schedule/2026-27
+HOCKEY_BROADCASTS = {
+    ("espn:hockey/womens-college-hockey:401903768","2027-01-08","Wisconsin Badgers at St. Thomas-Minnesota Tommies"): "B1G+",
+    ("espn:hockey/womens-college-hockey:401903769","2027-01-09","Wisconsin Badgers at St. Thomas-Minnesota Tommies"): "B1G+",
+    ("espn:hockey/mens-college-hockey:401923198","2027-01-09","Michigan State Spartans at Wisconsin Badgers"): "BTN",
+}
+
 def game_options(event):
     networks = [channel_name(n) for n in event.get("broadcasts",[])]
+    if not networks and "collegeHockey" in event.get("categories",[]):
+        network=HOCKEY_BROADCASTS.get((event.get("id"),event.get("day"),event.get("title")))
+        if network:networks.append(network)
     return dict(event,broadcasts=list(dict.fromkeys(networks)),listedServices=game_services(event.get("listedServices",[])))
 
 def schedule_now(zone):
