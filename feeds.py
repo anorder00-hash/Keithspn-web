@@ -255,7 +255,10 @@ class FootballTables(HTMLParser):
         if tag in ("script","style"): self.skip += 1; return
         if self.skip: return
         if tag == "table": self.level += 1
-        elif tag == "tr" and self.level == 1: self.row = []
+        elif tag == "tr" and self.level == 1: self.row = CoverageRow()
+        elif tag == "a" and self.row is not None and self.cell is not None:
+            url=dict(attrs).get("href") or ""
+            if BIG_TEN_STREAM.fullmatch(url):self.row.streams.add(url)
         elif tag in ("th","td") and self.level == 1 and self.row is not None: self.cell = []
         elif self.cell is not None and tag in ("br","div","p","span","li"):
             self.cell.append("\n" if tag != "span" else " ")
@@ -495,6 +498,17 @@ def same_nhl_game(a,b):
     return not (p and q) or abs((p-q).total_seconds())<=1800
 
 
+BIG_TEN_STREAM = re.compile(r"https://www[.]bigtenplus[.]com/en-int/livestream/[a-z0-9-]{1,200}/[0-9]{1,15}")
+BIG_TEN_NAMES = {"b1g+","bigten+","bigtenplus","b1gplus"}
+
+def big_ten_event(event):
+    return any(norm(n) in BIG_TEN_NAMES for n in event.get("broadcasts",[]))
+
+class CoverageRow(list):
+    def __init__(self):
+        super().__init__()
+        self.streams=set()
+
 class CoverageTable(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -503,7 +517,10 @@ class CoverageTable(HTMLParser):
         if tag == "table":
             if self.level == 0: self.table = []
             self.level += 1
-        elif tag == "tr" and self.level == 1: self.row = []
+        elif tag == "tr" and self.level == 1: self.row = CoverageRow()
+        elif tag == "a" and self.row is not None and self.cell is not None:
+            url=dict(attrs).get("href") or ""
+            if BIG_TEN_STREAM.fullmatch(url):self.row.streams.add(url)
         elif tag in ("td","th") and self.row is not None: self.cell = []
         elif tag == "br" and self.cell is not None: self.cell.append(" ")
     def handle_endtag(self,tag):
@@ -584,7 +601,38 @@ def parse_uw(html, day, zone):
         id="uw:"+sport+":"+game_day.isoformat()+":"+hashlib.sha256(opponent.encode()).hexdigest()[:12]
         found.append(build_event(id,title,league,categories,day,dt,networks,"Wisconsin Athletics",
                                  UW_URL,featured=True,listed_services=["Peacock"] if "peacock" in raw_tv.lower() else []))
+        if len(row.streams)==1 and big_ten_event(found[-1]) and dt:
+            found[-1]["bigTenURL"]=next(iter(row.streams))
     return found
+
+def same_uw_game(event,uw):
+    if not uw.get("startUTC") or uw["startUTC"]!=event.get("startUTC") or norm(uw["league"])!=norm(event["league"]):
+        return False
+    if uw["id"]==event["id"] and uw["title"]==event["title"]:return True
+    sides=re.split(r"\s+(?:at|vs[.]?|@)\s+",event["title"],flags=re.I)
+    if len(sides)!=2:return False
+    school=norm(re.sub(r"^(?:#?\d+(?:/#?\d+)?\s+)","",uw["title"].split(" · ",1)[-1]))
+    if not school:return False
+    # A short school name such as Michigan cannot safely match Michigan State.
+    for home,other in (sides,sides[::-1]):
+        if norm(home) not in {"wisconsin","wisconsinbadgers"}:continue
+        if norm(other)==school:return True
+        # Old saves only have the display title. Require an entire nickname.
+        words=other.split()
+        if len(words)>1 and norm(" ".join(words[:-1]))==school and norm(words[-1]) not in ("state","college","tech","university"):
+            return True
+    return False
+
+def lookup_big_ten(event,zone):
+    # Resolve an old save from the public Wisconsin table. Never fetch a URL
+    # supplied by a client or accept a different game in the same tournament.
+    if not big_ten_event(event) or "wisconsin" not in event["categories"] or not event.get("startUTC"):
+        return None
+    day=date.fromisoformat(event["day"])
+    matches=[]
+    for uw in parse_uw(download(UW_URL),day,zone):
+        if uw.get("bigTenURL") and same_uw_game(event,uw):matches.append(uw["bigTenURL"])
+    return matches[0] if len(matches)==1 else None
 
 def ics_properties(text):
     unfolded=re.sub(r"\r?\n[ \t]","",text)
@@ -1180,6 +1228,8 @@ def merge_events(events):
             match["featured"]=match["featured"] or e["featured"]
             if not match["startUTC"] and e["startUTC"]:
                 match["startUTC"]=e["startUTC"];match["timeKind"]="start"
+            if e.get("bigTenURL") and same_uw_game(match,e):
+                match["bigTenURL"]=e["bigTenURL"]
             if e.get("appleHint") and not match.get("appleHint"):match["appleHint"]=e["appleHint"]
             if not match.get("_nhlTeams") and e.get("_nhlTeams"): match["_nhlTeams"]=e["_nhlTeams"]
             if not match.get("_footballTeams") and e.get("_footballTeams"):

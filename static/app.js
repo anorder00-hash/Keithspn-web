@@ -366,6 +366,35 @@ function render(){
 // Opening a preview in a browser is distinct from controlling the living-room TV.
 function applePreview(e) {
   const host=label("","apple-preview");
+  if(e.categories.includes("collegeHockey")&&e.broadcasts.some(n=>networkKey(n)==="b1g+")){
+    const display=url=>{
+      if(typeof url!=="string"||!/^(?:https:\/\/www\.bigtenplus\.com\/en-int\/livestream\/[a-z0-9-]{1,200}\/[0-9]{1,15})$/.test(url))return false;
+      const link=label("B1G+ · Open event page","apple-ready","a");
+      link.href=url;link.target="_blank";link.rel="noopener noreferrer";
+      host.replaceChildren(link);
+      return true;
+    };
+    if(display(e.bigTenURL))return host;
+    const find=btn("Check B1G+ stream","clear-link",async()=>{
+      find.disabled=true;
+      try{
+        const entry=await api("/api/big-ten/resolve","POST",e);
+        if(entry.eventID===e.id&&entry.title===e.title&&entry.day===e.day&&
+           entry.startUTC===e.startUTC&&entry.league===e.league&&display(entry.bigTenURL)){
+          e.bigTenURL=entry.bigTenURL;
+          return;
+        }
+        find.textContent="Stream link pending · Retry";
+      }catch{find.textContent="Couldn’t check B1G+ · Retry";}
+      finally{find.disabled=false;}
+    });
+    host.append(find);
+    const schedule=label("B1G+ schedule","apple-ready","a");
+    schedule.target="_blank";schedule.rel="noopener noreferrer";
+    schedule.href="https://www.bigtenplus.com/en-int/schedule";
+    host.append(document.createTextNode(" · "),schedule);
+    return host;
+  }
   function show(url) {
     if(typeof url!=="string"||!/^https:\/\/tv\.apple\.com\/us\/sporting-event\/[a-zA-Z0-9._~-]{1,240}\/umc\.cse\.[a-z0-9]{10,64}$/.test(url))return false;
     const a=label("Apple TV · Preview event","apple-ready","a");

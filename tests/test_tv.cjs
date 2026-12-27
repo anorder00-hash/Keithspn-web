@@ -77,3 +77,11 @@ test("never launch Sling for a game, even with old shortcuts or channel mappings
   assert.equal(watchWith([{...directv,shortcut:"Dad TV - Sling"}])(rams,["DIRECTV"]).href,undefined);
   assert.equal(watch({...game,broadcasts:["FOX"],listedServices:[]}, []).textContent, "TV options");
 });
+
+test("B1G+ uses its own app, independent of BTN and Sling", () => {
+  const plus={id:"b1gplus",name:"B1G+",shortcut:"Dad TV - B1G+",tested:true};
+  const open=watchWith([plus,directv,sling]);
+  const uw={title:"Wisconsin hockey",broadcasts:["B1G+"],listedServices:[]};
+  assert.equal(open(uw,["B1G+"]).href,"shortcuts://run-shortcut?name=Dad%20TV%20-%20B1G%2B");
+  assert.equal(open({...uw,broadcasts:["BTN"]},["DIRECTV"]).textContent,"Open DIRECTV");
+});

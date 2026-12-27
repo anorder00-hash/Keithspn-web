@@ -48,9 +48,10 @@ class ScheduleTests(unittest.TestCase):
         defaults=state["channelDefaults"]
         for key in ("FOX","FS1","NHL Network","TNT","USA Network","NFL Network","Golf Channel"):
             self.assertEqual(defaults[key],["DIRECTV"])
+        self.assertEqual(defaults["B1G+"],["B1G+"])
         for key in ("SEC Network+","ESPN+","ACC Network Extra"):
             self.assertEqual(defaults[key],["ESPN"])
-        for key in ("CBS Sports Network","BTN","ESPN","B1G+","NFL RedZone","Regional sports network","Peacock","Tennis Channel"):
+        for key in ("CBS Sports Network","BTN","ESPN","NFL RedZone","Regional sports network","Peacock","Tennis Channel"):
             self.assertNotIn(key,defaults)
         self.assertEqual(state["channelAccess"],{"CBS Sports Network":[],"BTN":["Other"],"ESPN":["DIRECTV"]})
         e=game_options({"broadcasts":["SECN+","CBSSN","USA Net","B1G+"],"listedServices":["SlingTV","DIRECTV"]})

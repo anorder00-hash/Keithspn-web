@@ -12,11 +12,11 @@ from zoneinfo import ZoneInfo
 from http.cookies import SimpleCookie, CookieError
 import re, secrets, hashlib, hmac, json, sqlite3, threading, time as clock, os, argparse
 from apple import sport_of, AppleIndex, AppleUnavailable, SPORT_NAMES, apple_id
-from feeds import fetch_day, build_event, parse_iso, norm, event_sort, CATEGORIES, SPORTS, sport_event, TOURNAMENTS, slam_name, tournament_day, published_nfl
+from feeds import big_ten_event, lookup_big_ten, fetch_day, build_event, parse_iso, norm, event_sort, CATEGORIES, SPORTS, sport_event, TOURNAMENTS, slam_name, tournament_day, published_nfl
 
 HERE=Path(__file__).resolve().parent
 STATIC=HERE/"static"
-DEFAULT_APPS=["DIRECTV","ESPN","Peacock","Netflix","HBO Max","FloBikes"]
+DEFAULT_APPS=["DIRECTV","ESPN","B1G+","Peacock","Netflix","HBO Max","FloBikes"]
 
 def game_services(apps):
     return [name for name in apps if not norm(name).startswith("sling")]
@@ -30,10 +30,11 @@ DIRECTV_CHANNELS = ("ABC","CBS","FOX","NBC","ESPN","ESPN2","ESPNU","ESPNEWS",
 ESPN_STREAMS = ("ESPN+","ESPN Unlimited","SEC Network+","ACC Network Extra","ESPN3")
 HOUSEHOLD_CHANNEL_DEFAULTS = {n:["DIRECTV"] for n in DIRECTV_CHANNELS}
 HOUSEHOLD_CHANNEL_DEFAULTS.update({n:["ESPN"] for n in ESPN_STREAMS})
-CHANNELS = [*HOUSEHOLD_CHANNEL_DEFAULTS,"NBCSN","B1G+","Netflix","Peacock","Tennis Channel",
+HOUSEHOLD_CHANNEL_DEFAULTS["B1G+"]=["B1G+"]
+CHANNELS = [*HOUSEHOLD_CHANNEL_DEFAULTS,"NBCSN","Netflix","Peacock","Tennis Channel",
             "FloBikes","Max","HBO Max","Regional sports network"]
 CHANNEL_ALIASES = {
-    "bigtennetwork":"BTN","bigten":"BTN","b1gnetwork":"BTN","cbssn":"CBS Sports Network",
+    "bigten+":"B1G+","bigtenplus":"B1G+","b1gplus":"B1G+","bigtennetwork":"BTN","bigten":"BTN","b1gnetwork":"BTN","cbssn":"CBS Sports Network",
     "secn":"SEC Network","accn":"ACC Network","secn+":"SEC Network+","secnetworkplus":"SEC Network+",
     "accnx":"ACC Network Extra","espnplus":"ESPN+","usanet":"USA Network","usa":"USA Network",
     "foxsports1":"FS1","foxsports2":"FS2","golf":"Golf Channel","nhln":"NHL Network",
@@ -360,6 +361,14 @@ def make_handler(app):
                     cookie=self.session_value() if not self.headers.get("Authorization") and self.web_request() else ""
                     renew=bool(cookie and app.renew(cookie))
                     return self.send_payload(200,app.state(),cookie=cookie if renew else None,renewed=renew)
+                if self.command=="POST" and path=="/api/big-ten/resolve":
+                    event=validate_event(self.read_json(),app.zone)
+                    if app.demo or "collegeHockey" not in event["categories"] or not big_ten_event(event):raise ValueError("Expected a B1G+ event")
+                    try:stream=lookup_big_ten(event,app.zone)
+                    except (OSError,ValueError):stream=None
+                    return self.send_payload(200,{"eventID":event["id"],"day":event["day"],
+                        "title":event["title"],"startUTC":event["startUTC"],"league":event["league"],
+                        "bigTenURL":stream})
                 if self.command=="POST" and path in ("/api/apple/resolve","/api/apple/import"):
                     if app.demo:return self.send_payload(400,{"error":"Apple TV requires a live guide."})
                     payload=self.read_json()

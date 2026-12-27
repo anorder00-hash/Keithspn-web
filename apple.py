@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from feeds import norm, parse_iso, SPORTS
+from feeds import norm, parse_iso, SPORTS, big_ten_event
 
 SPORT_NAMES = {"all":"All sports", "nfl":"NFL", "hockey":"NHL", "collegeFootball":"College football",
                "collegeBasketball":"College basketball", "collegeHockey":"College hockey",
@@ -76,7 +76,7 @@ def gender(text):
 # Different teams at a school can use the very same display name. Keep their
 # Apple identifiers and alternate spellings scoped to the correct competition.
 def team_scope(sport,league):
-    return sport+":"+gender(league) if sport=="collegeBasketball" else sport
+    return sport+":"+gender(league) if sport in ("collegeBasketball","collegeHockey") else sport
 
 COURT_NAMES={
     "collegeBasketball:w":(("LSU Tigers","LSU Lady Tigers"),),
@@ -256,7 +256,7 @@ class AppleIndex:
     def indexes(self,e):
         tag=sport_of(e)
         scope=team_scope(tag,e["league"])
-        if tag=="collegeBasketball":
+        if tag in ("collegeBasketball","collegeHockey"):
             # Apple's related games are league-specific. Start from a current
             # event or a rolling team schedule, never a fixed game or a date.
             with self.store.connect() as db:
@@ -268,6 +268,7 @@ class AppleIndex:
                     yield row["url"]
                     break
             teams=DIRECTORY.get(scope,{})
+            if tag=="collegeHockey":return
             anchors={"m":("Duquesne Dukes","Kentucky Wildcats"),"w":("LSU Lady Tigers","Duke Blue Devils")}
             for name in anchors.get(gender(e["league"]),()):
                 if name not in teams:continue
@@ -359,6 +360,9 @@ class AppleIndex:
                 if time.monotonic()-when>300:state=None
             if state:item["appleStatus"]=state
             if state=="ready" and link:item["appleTVURL"]=link
+            if sport_of(e)=="collegeHockey" and big_ten_event(e):
+                out.append(item)
+                continue
             if (warm is True or (warm=="guide" and (e.get("featured") or e.get("appleHint") or self.team_pages(e)))) and not state and not OTHER.search(e.get("status","")):
                 self.prefetch(e)
             out.append(item)

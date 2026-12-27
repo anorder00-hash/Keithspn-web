@@ -5,7 +5,7 @@ const TV=(()=>{
   const slot="keithspn-tv-v1";
   const services=[
     ["sling","Sling","Sling","orange"],["directv","DIRECTV","DIRECTV","blue"],
-    ["espn","ESPN","ESPN","red"],["peacock","Peacock","Peacock","purple"],
+    ["b1gplus","B1G+","B1G+","blue"],["espn","ESPN","ESPN","red"],["peacock","Peacock","Peacock","purple"],
     ["netflix","Netflix","Netflix","red"]
   ];
   const controls=[
@@ -178,6 +178,7 @@ const TV=(()=>{
   function serviceKey(name){
     const id=key(name);
     if(["directtv","directvstream","directtvstream"].includes(id))return "directv";
+    if(["bigtenplus","bigten+","b1gplus"].includes(id))return "b1g+";
     if(id==="slingtv")return "sling";
     return id;
   }
