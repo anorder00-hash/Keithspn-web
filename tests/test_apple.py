@@ -51,7 +51,6 @@ class Tests(unittest.TestCase):
             men=app.apple.team_pages(same)
             women=app.apple.team_pages(dict(same,league="Women’s college basketball"))
             self.assertTrue(men and women and set(men).isdisjoint(women))
-            app.apple.pool.shutdown()
 
     def test_nhl_supplementary_listing_requires_matching_us_record(self):
         ca=URL.replace("/us/","/ca/")
@@ -68,7 +67,6 @@ class Tests(unittest.TestCase):
                 result=app.apple.resolve(game())
                 self.assertEqual(result["status"],expected)
                 self.assertEqual(result.get("appleTVURL"),URL if expected=="ready" else None)
-                app.apple.pool.shutdown()
 
     def test_army_football_alias_keeps_time_and_sport_checks(self):
         event=dict(game(),categories=["collegeFootball"],league="College football",
@@ -188,7 +186,6 @@ class API(unittest.TestCase):
         self.assertEqual(json.loads(raw)["appleTVURL"],URL)
         _,state=self.call("/api/state",browser)
         self.assertEqual(json.loads(state)["saved"][0]["appleTVURL"],URL)
-        self.app.apple.pool.shutdown()
     def test_rolling_session_only_after_opt_in(self):
         with patch("server.clock.time",return_value=1800000000):
             saved=self.login(True); short=self.login(False)

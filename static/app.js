@@ -74,6 +74,7 @@ function resetLogin(message=""){
   for(const d of document.querySelectorAll("dialog[open]"))d.close();
   setHidden($("app"),true);setHidden($("login"),false);
   $("login-error").textContent=message;
+  setHidden($("link-panel"),true);$("scan-sports").replaceChildren();
   $("apple-input").value="";$("apple-result").textContent="";
   $("remember").checked=secure&&standalone;
 }
@@ -190,7 +191,7 @@ function navigate(next){
   for(const id of ["finder","refresh","manual"])setHidden($(id),next==="channels"||next==="remote");
   $("page-title").textContent={guide:"Sports guide",saved:"My schedule",channels:"Channels",remote:"TV remote"}[next];
   if(next==="remote")return;
-  if(next==="channels"){channelDraft=structuredClone(playbackChannels());renderChannels();return;}
+  if(next==="channels"){channelDraft=structuredClone(playbackChannels());renderChannels();refreshLinks();return;}
   filters=next==="saved"?saved:guide;
   controls();
   if(next==="guide"&&(!covers(guide)||listing.stopped)){fetchGuide();return;}
@@ -366,6 +367,13 @@ function render(){
 // Opening a preview in a browser is distinct from controlling the living-room TV.
 function applePreview(e) {
   const host=label("","apple-preview");
+  host.eventRow=e;
+  const direct=providerLink(e);
+  if(direct){
+    const a=label(e.providerName+" · Open event page","apple-ready","a");
+    a.href=direct;a.target="_blank";a.rel="noopener noreferrer";
+    host.append(a);return host;
+  }
   if(e.categories.includes("collegeHockey")&&e.broadcasts.some(n=>networkKey(n)==="b1g+")){
     const display=url=>{
       if(typeof url!=="string"||!/^(?:https:\/\/www\.bigtenplus\.com\/en-int\/livestream\/[a-z0-9-]{1,200}\/[0-9]{1,15})$/.test(url))return false;
@@ -417,6 +425,8 @@ function applePreview(e) {
     }catch{check.textContent="Couldn’t check Apple · Retry";}
     finally{check.disabled=false;}
   });
+  if(["missing","unavailable","details"].includes(e.appleStatus)&&state.linkScan?.active&&
+     e.day>=state.linkScan.start&&e.day<=state.linkScan.end)check.textContent="Link pending · Check now";
   check.setAttribute("aria-label","Check Apple TV link for "+e.title);
   host.append(check);
   return host;
@@ -497,6 +507,72 @@ function renderMini(){
   }
   if(items.length>6)host.append(label("+"+(items.length-6)+" more in My schedule","muted"));
 }
+function providerLink(e){
+  const patterns={
+    ESPN:/^https:\/\/www\.espn\.com\/watch\/player\/_\/id\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/,
+    Peacock:/^https:\/\/www\.peacocktv\.com\/watch\/playback\/event\/[a-zA-Z0-9_-]{6,96}(?:\/[a-zA-Z0-9_-]{6,96})?$/,
+    FloBikes:/^https:\/\/www\.flobikes\.com\/live\/[0-9]{3,15}$/,
+    NBC:/^https:\/\/www\.nbc\.com\/watch\/(?:golf|cycling|tennis|college-hockey|college-basketball)\/[a-z0-9-]{1,180}\/[0-9]{4,16}$/,
+    "B1G+":/^https:\/\/www\.bigtenplus\.com\/en-int\/livestream\/[a-z0-9-]{1,200}\/[0-9]{1,15}$/
+  };
+  return Object.hasOwn(patterns,e.providerName)&&typeof e.providerURL==="string"&&
+    patterns[e.providerName].test(e.providerURL)?e.providerURL:null;
+}
+function renderScan(s){
+  setHidden($("link-panel"),!s?.sports);
+  if(!s?.sports)return;
+  const fmt=n=>n.toLocaleString("en-US");
+  $("scan-state").textContent=s.active?"Running":"Paused";
+  $("scan-range").textContent=dayText(s.start)+" – "+dayText(s.end)+" · "+s.scanned+" of "+s.days+" dates scanned";
+  const rows=$("scan-sports");rows.replaceChildren();
+  let total=0,ready=0,checked=0;
+  for(const [key,v] of Object.entries(s.sports)){
+    const row=label("","","tr");
+    row.append(label(key==="tennis"?"Grand Slam tennis":sportName[key]||key,"","td"),
+      label(fmt(v.checked)+" / "+fmt(v.total),"","td"),label(fmt(v.ready),"","td"));
+    rows.append(row);total+=v.total;ready+=v.ready;checked+=v.checked;
+  }
+  $("link-ready").textContent=fmt(ready);
+  $("link-retry").textContent=fmt(checked-ready);
+  $("link-wait").textContent=fmt(total-checked);
+  const when=s.lastFeed?new Intl.DateTimeFormat("en-US",{timeZone:state.timezone,month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}).format(new Date(s.lastFeed*1000)):"";
+  $("scan-progress").textContent=(when?"Last schedule check "+when:"Reading schedules…")+
+    (s.partial?" · Some sources need another check on "+s.partial+(s.partial===1?" date.":" dates."):"");
+}
+let refreshingLinks=false;
+async function refreshLinks(){
+  if(!state?.linkScan||refreshingLinks||!["channels","guide"].includes(view)||!navigator.onLine)return;
+  const shown=view==="guide"?listing:null;
+  if(shown&&request)return;
+  refreshingLinks=true;
+  try{
+    const data=await api("/api/link-scan"+(shown?"?from="+shown.start+"&to="+shown.end:""));
+    if(!state)return;
+    state.linkScan=data;
+    if(view==="channels")renderScan(data);
+    if(!shown||listing!==shown||view!=="guide"||!data.links)return;
+    const changed=new Set();
+    for(const row of data.links){
+      const e=shown.events.get(row.id);
+      if(!e||e.title!==row.title||e.league!==row.league||e.startUTC!==row.startUTC||
+         e.timeKind!==row.timeKind||e.day!==row.day||ownSport(e)!==row.sport)continue;
+      if(row.provider){
+        if(e.providerURL===row.url||!providerLink({providerName:row.provider,providerURL:row.url}))continue;
+        e.providerName=row.provider;e.providerURL=row.url;
+      }else{
+        if(e.appleTVURL===row.url)continue;
+        delete e.providerName;delete e.providerURL;
+        e.appleTVURL=row.url;e.appleStatus="ready";
+      }
+      changed.add(e);
+    }
+    if(changed.size)for(const el of document.querySelectorAll("#event-list .apple-preview")){
+      if(changed.has(el.eventRow)&&!el.querySelector("button:disabled"))el.replaceWith(applePreview(el.eventRow));
+    }
+  }catch{
+    if(state&&view==="channels")$("scan-state").textContent="Reconnecting…";
+  }finally{refreshingLinks=false;}
+}
 function playbackSetting(){
   const enabled=state.allowDirectvSelect===true;
   $("allow-select").textContent=enabled?"Pause DIRECTV Auto-Select":"Allow DIRECTV Auto-Select";
@@ -516,6 +592,7 @@ $("allow-select").addEventListener("click",async()=>{
   finally{button.disabled=false;}
 });
 function renderChannels(){
+  renderScan(state.linkScan);
   playbackSetting();
   const host=$("channel-table");host.replaceChildren();
   const all=[...new Set([...state.channelSuggestions,...Object.keys(channelDraft),...extraChannels])];
@@ -628,9 +705,10 @@ $("event-form").addEventListener("submit",async e=>{
   finally{$("manual-submit").disabled=false;}
 });
 window.setInterval(()=>{
+  if(state&&document.visibilityState==="visible"&&!document.querySelector("dialog[open]"))refreshLinks();
   if(state&&view==="saved"&&document.visibilityState==="visible"&&navigator.onLine&&!document.querySelector("dialog[open]"))syncState();
 },60000);
-document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&state&&view!=="channels")syncState();});
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&state){if(view!=="channels")syncState();refreshLinks();}});
 $("filter-toggle").addEventListener("click",()=>{
   const on=$("finder").classList.toggle("filter-open");
   $("filter-toggle").setAttribute("aria-expanded",String(on));

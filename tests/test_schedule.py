@@ -24,14 +24,14 @@ class ScheduleTests(unittest.TestCase):
               row("final",27,15,"Final/OT"),row("late",27,22),row("live",27,17,"In Progress"),
               row("earlier",27,13),row("tonight",27,19),row("canceled",28,10,"Cancelled")]
         for event in rows:self.app.store.save(event)
-        with patch("server.schedule_now",return_value=NOW), patch.object(self.app,"refresh_saved"), patch.object(self.app.apple,"prefetch"):
+        with patch("server.schedule_now",return_value=NOW), patch.object(self.app,"refresh_saved"):
             state=self.app.state()
             self.assertEqual([e["id"] for e in state["saved"]],["live","tonight","late","tbd","tomorrow"])
             self.assertEqual(len(state["savedIds"]),len(rows))
             self.app.store.refresh_existing([row("live",27,17,"Final")])
             self.assertEqual([e["id"] for e in self.app.state()["saved"]],["tonight","late","tbd","tomorrow"])
         self.assertEqual(len(self.app.store.state()["saved"]),len(rows))
-        with patch("server.schedule_now",return_value=NOW.replace(day=28,hour=1)),patch.object(self.app.apple,"prefetch"):
+        with patch("server.schedule_now",return_value=NOW.replace(day=28,hour=1)):
             self.assertEqual([g["id"] for g in self.app.state()["saved"]],["tomorrow"])
 
     def test_apple_final_and_live(self):

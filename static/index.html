@@ -129,6 +129,21 @@
           <button type="button" id="allow-select" class="secondary">Allow DIRECTV Auto-Select</button>
           <p id="select-status" role="status" class="muted"></p>
         </div>
+        <section class="channel-panel hidden" id="link-panel" aria-labelledby="link-heading">
+          <div class="scan-heading"><h2 id="link-heading">Automatic game links</h2><span id="scan-state"></span></div>
+          <p id="scan-range" class="muted"></p>
+          <div class="scan-counts" role="status">
+            <div><b id="link-ready">0</b>Direct links</div>
+            <div><b id="link-retry">0</b>Retrying</div>
+            <div><b id="link-wait">0</b>In line</div>
+          </div>
+          <p id="scan-progress" class="muted"></p>
+          <details>
+            <summary>Coverage by sport</summary>
+            <table><thead><tr><th>Sport</th><th>Checked</th><th>Direct links</th></tr></thead><tbody id="scan-sports"></tbody></table>
+          </details>
+          <p class="muted">KeithSPN checks the Badgers and Canadiens first, then saved games. It retries missing links more often near the start. App-only options don’t count as direct links.</p>
+        </section>
         <details id="apple-panel" class="channel-panel">
           <summary>Apple TV game links</summary>
           <p class="muted">KeithSPN checks Apple’s listings automatically. It checks the teams and start time before offering a game link. You can add an Apple Sports link here to help find other games for the same team.</p>

@@ -183,6 +183,10 @@ def espn_parse(payload, day, zone, league, category, path, source_url, wisconsin
         entry=build_event("espn:"+path+":"+str(event["id"]), title, league, categories, day,
                                   dt if has_time else None, broadcaster_names, "ESPN scoreboard",
                                   detail_url, status_name, uw or is_habs(teams), apps)
+        if category in ("collegeHockey","collegeBasketball"):
+            # ESPN Watch uses school names, while the scoreboard adds mascots.
+            entry["schoolNames"]=[[str(t["displayName"]), *unique(t[k] for k in ("location","shortDisplayName") if t.get(k))]
+                                  for t in teams if t.get("displayName")]
         if category=="collegeFootball": entry["_footballTeams"]=[team_options(t) for t in teams]
         elif league=="NHL": entry["_nhlTeams"]=nhl_pair_from_espn(teams)
         events.append(entry)
@@ -508,6 +512,7 @@ class CoverageRow(list):
     def __init__(self):
         super().__init__()
         self.streams=set()
+        self.airings=set()
 
 class CoverageTable(HTMLParser):
     def __init__(self):
@@ -521,6 +526,8 @@ class CoverageTable(HTMLParser):
         elif tag == "a" and self.row is not None and self.cell is not None:
             url=dict(attrs).get("href") or ""
             if BIG_TEN_STREAM.fullmatch(url):self.row.streams.add(url)
+            if url.startswith(("https://www.peacocktv.com/watch/playback/event/","https://www.nbc.com/watch/cycling/")):
+                self.row.airings.add(url.split("?",1)[0])
         elif tag in ("td","th") and self.row is not None: self.cell = []
         elif tag == "br" and self.cell is not None: self.cell.append(" ")
     def handle_endtag(self,tag):
@@ -856,6 +863,7 @@ def parse_nbc_tour(html,day,zone,url=NBC_TOUR_URL):
             networks=cycling_networks(row[columns[2]])
             if not networks:continue
             found.append(make_cycling_tv("Tour de France – "+stage,day,start,networks,"NBC Sports (stage airtime)",url,"Tour de France"))
+            if len(row.airings)==1:found[-1]["stageStream"]=next(iter(row.airings))
     if not recognized:
         # NBC shows no table before publication some seasons, not a fabricated time.
         if re.search(r"there are no available events",html,re.I):return []
@@ -997,6 +1005,7 @@ def merge_road_events(events,calendar_available=False):
         if match:
             # Same persistent calendar ID; now represents the scheduled TV coverage.
             prior_name=match["sourceName"]
+            if e.get("stageStream"):match["stageStream"]=e["stageStream"]
             match.update({k:e[k] for k in ("title","startUTC","timeKind","broadcasts","listedServices","status","sourceURL")})
             match["sourceName"]=unique([prior_name,e["sourceName"]])[0]+" + "+e["sourceName"] if e["sourceName"] not in prior_name else prior_name
         else:

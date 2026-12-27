@@ -2,13 +2,12 @@
 from __future__ import annotations
 import html, json, re, threading, time, unicodedata
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from feeds import norm, parse_iso, SPORTS, big_ten_event
+from feeds import norm, parse_iso, SPORTS
 
 SPORT_NAMES = {"all":"All sports", "nfl":"NFL", "hockey":"NHL", "collegeFootball":"College football",
                "collegeBasketball":"College basketball", "collegeHockey":"College hockey",
@@ -150,6 +149,9 @@ def matches(e,r,zone):
     if tag in ("golf","cycling"):
         # Do not turn a whole tournament or race into a guessed round or stage.
         if tag=="golf" and ("lpga" in norm(e["league"]))!=("lpga" in norm(r["league"])):return False
+        if tag=="golf":
+            from broadcast import tour_match
+            if tour_match(e,r["title"],r["league"]):return True
         return bool(norm(e["title"])) and norm(e["title"])==norm(r["title"])
     if not dt or e.get("timeKind")!="start":return False
     sides=parts(e)
@@ -175,6 +177,8 @@ def likely(e,url):
     label=norm(TV.fullmatch(url)[1])
     names=parts(e)
     if names:return all(any(n and n in label for n in team_names(e,x)) for x in names)
+    if sport_of(e)=="golf":
+        return norm(e["title"].split(" · ")[0]) in label
     return label==norm(e["title"])
 
 def team_url(name,key):
@@ -189,8 +193,6 @@ class AppleIndex:
         self.lock=threading.Lock()
         self.pages=OrderedDict()
         self.recent=OrderedDict()
-        self.pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix="apple")
-        self.pending=set()
         with store.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS apple_events (id TEXT PRIMARY KEY, sport TEXT, stamp INTEGER, checked REAL, body TEXT)")
             db.execute("CREATE INDEX IF NOT EXISTS apple_by_start ON apple_events(sport,stamp)")
@@ -200,8 +202,17 @@ class AppleIndex:
     def links(self,url):
         with self.lock:
             cached=self.pages.get(url)
-            if cached and time.monotonic()-cached[0]<240:return cached[1]
-        page=self.fetch(url)
+            if cached and time.monotonic()-cached[0]<240:
+                if cached[1] is None:raise AppleUnavailable()
+                return cached[1]
+        try:page=self.fetch(url)
+        except AppleUnavailable:
+            # Many unmatched events can share one failed league listing.
+            # Cool it down briefly rather than hitting it for every game.
+            with self.lock:
+                self.pages[url]=(time.monotonic(),None)
+                if len(self.pages)>640:self.pages.popitem(last=False)
+            raise
         if url.startswith("https://tv.apple.com/ca/team/"):
             # Use Canadian listings only to discover a candidate ID. record()
             # still requires the US event resource and its canonical US URL.
@@ -210,7 +221,7 @@ class AppleIndex:
         found=urls(page)
         with self.lock:
             self.pages[url]=(time.monotonic(),found)
-            if len(self.pages)>180:self.pages.popitem(last=False)
+            if len(self.pages)>640:self.pages.popitem(last=False)
         return found
 
     def record(self,key):
@@ -263,6 +274,11 @@ class AppleIndex:
     def indexes(self,e):
         tag=sport_of(e)
         scope=team_scope(tag,e["league"])
+        if tag in ("golf","tennis","cycling"):
+            # Search per tournament, not once per player or round. Only event
+            # IDs from Apple may be considered; never launch a search page.
+            name=e["title"].split(" · ")[0].split(" – Stage ")[0]
+            yield "https://tv.apple.com/us/search?term="+quote(name,safe="")
         if tag in ("collegeBasketball","collegeHockey"):
             # Apple's related games are league-specific. Start from a current
             # event or a rolling team schedule, never a fixed game or a date.
@@ -362,37 +378,17 @@ class AppleIndex:
                                     and r["begins"]<=now<r["ends"] and not OTHER.search(e.get("status",""))))
         return output
 
-    def annotate(self,events,warm=False):
+    def annotate(self,events):
         # No Internet access on the schedule path. Never save client-provided
         # match results. A live launch must re-check the association.
         out=[]
         for e in events:
-            item={k:v for k,v in e.items() if k!="appleHint"}
+            item={k:v for k,v in e.items() if k not in ("appleHint","schoolNames","stageStream")}
             f=self.fingerprint(e)
             with self.lock:
                 when,state,link=self.recent.get(f,(0,None,None))
                 if time.monotonic()-when>300:state=None
             if state:item["appleStatus"]=state
             if state=="ready" and link:item["appleTVURL"]=link
-            if sport_of(e)=="collegeHockey" and big_ten_event(e):
-                out.append(item)
-                continue
-            if (warm is True or (warm=="guide" and (e.get("featured") or e.get("appleHint") or self.team_pages(e)))) and not state and not OTHER.search(e.get("status","")):
-                self.prefetch(e)
             out.append(item)
         return out
-
-    def prefetch(self,e):
-        stamp=parse_iso(e.get("startUTC"))
-        if stamp and not -6*3600<=stamp.timestamp()-time.time()<=7*86400:return
-        if not stamp and not e.get("appleHint"):return
-        key=self.fingerprint(e)
-        with self.lock:
-            if key in self.pending or len(self.pending)>=28:return
-            self.pending.add(key)
-        def task():
-            try:self.resolve(e)
-            finally:
-                with self.lock:self.pending.discard(key)
-        self.pool.submit(task)
-
